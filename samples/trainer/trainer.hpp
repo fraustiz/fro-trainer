@@ -334,7 +334,30 @@ public:
         StepRetry();
         StepReveal();
         StepCollectionScan();
+        StepRadioLog(now);
     }
+
+    // SHVI_RADIO_LOG=1: logs the player's radio station and whether they are in a vehicle when either
+    // changes (checked every 250 ms), to line up with KLBF's radio probe (KLBF_RADIO_DIR).
+    void StepRadioLog(std::uint32_t now) {
+        static const bool on = [] {
+            const char* v = std::getenv("SHVI_RADIO_LOG");
+            return v && v[0] == '1';
+        }();
+        if (!on || now - radioLogAt_ < 250 || !exists_("GET_PLAYER_RADIO_STATION_INDEX")) return;
+        radioLogAt_ = now;
+        int station = A::GET_PLAYER_RADIO_STATION_INDEX();
+        int inVeh = ctx_.inVehicle ? 1 : 0;
+        if (station == radioStation_ && inVeh == radioInVeh_) return;
+        radioStation_ = station;
+        radioInVeh_ = inVeh;
+        char b[96];
+        std::snprintf(b, sizeof(b), "radio: station %d, in vehicle %d", station, inVeh);
+        Log(b);
+    }
+    std::uint32_t radioLogAt_ = 0;
+    int radioStation_ = -1000;
+    int radioInVeh_ = -1;
 
     // Runs an action, or applies a toggle/value that the menu just changed.
     bool Activate(Feature& f) {
