@@ -55,6 +55,7 @@
 #include <MinHook.h>
 #include <intrin.h>
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <array>
 #include <atomic>
@@ -739,6 +740,124 @@ void InstallNativeTrace(const NativeTable& t, std::uintptr_t imageBase, std::siz
         SHVI_LOG("trace: %s detoured at rva 0x%X", name.c_str(), e->rva);
         ++slot;
     }
+}
+
+std::string ReadSmallFile(const std::wstring& path);
+// --- write watch: a hardware breakpoint on one address (shvi\watch.txt) ---
+// With SHVI_WATCH=1 a thread reads <exeDir>\shvi\watch.txt every second: a hex address arms debug register 0
+// (write, 4 bytes) on every thread of the process, 0 disarms. Each write that hits is logged with the
+// instruction's RVA, the value now there and up to 12 return addresses found on the stack inside the image
+// (RVAs), so the native handler that led to it can be told. At most kWatchHits hits per address.
+constexpr int kWatchHits = 40;
+struct WatchHit {
+    std::uint64_t rip, value, stack[12];
+    int n;
+};
+struct WatchState {
+    std::wstring file;
+    std::uintptr_t imageBase = 0, imageSize = 0;
+    std::atomic<std::uint64_t> addr{0};
+    std::atomic<int> hits{0};
+    WatchHit ring[kWatchHits];
+    std::atomic<int> written{0}, logged{0};
+};
+WatchState g_watch;
+
+LONG CALLBACK WatchHandler(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(e->ContextRecord->Dr6 & 1)) return EXCEPTION_CONTINUE_SEARCH;
+    CONTEXT* c = e->ContextRecord;
+    c->Dr6 = 0;
+    int i = g_watch.hits.fetch_add(1);
+    if (i < kWatchHits) {
+        WatchHit& h = g_watch.ring[i];
+        h.rip = c->Rip;
+        h.value = 0;
+        h.n = 0;
+        __try {
+            h.value = *reinterpret_cast<const std::uint32_t*>(g_watch.addr.load());
+            auto* sp = reinterpret_cast<const std::uint64_t*>(c->Rsp);
+            for (int k = 0; k < 512 && h.n < 12; ++k) {
+                std::uint64_t v = sp[k];
+                if (v > g_watch.imageBase && v < g_watch.imageBase + g_watch.imageSize) h.stack[h.n++] = v;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        g_watch.written.fetch_add(1);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+void ArmAllThreads(std::uint64_t addr) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te{sizeof(te)};
+    DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    int armed = 0;
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+        HANDLE t = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+        if (!t) continue;
+        if (SuspendThread(t) != DWORD(-1)) {
+            CONTEXT c{};
+            c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+            if (GetThreadContext(t, &c)) {
+                c.Dr0 = addr;
+                c.Dr7 = addr ? (c.Dr7 & ~0xF0003ull) | 1ull | (1ull << 16) | (3ull << 18) : (c.Dr7 & ~0xF0003ull);
+                if (SetThreadContext(t, &c)) ++armed;
+            }
+            ResumeThread(t);
+        }
+        CloseHandle(t);
+    }
+    CloseHandle(snap);
+    static std::uint64_t lastLogged = ~0ull;
+    if (addr != lastLogged) {
+        lastLogged = addr;
+        SHVI_LOG("watch: 0x%llX armed on %d threads", static_cast<unsigned long long>(addr), armed);
+    }
+}
+
+DWORD WINAPI WatchThread(void*) {
+    for (;;) {
+        Sleep(1000);
+        std::string txt = ReadSmallFile(g_watch.file);
+        std::uint64_t a = txt.empty() ? 0 : std::strtoull(txt.c_str(), nullptr, 16);
+        bool changed = a != g_watch.addr.load();
+        if (changed) {
+            g_watch.addr = a;
+            g_watch.hits = 0;
+            g_watch.written = 0;
+            g_watch.logged = 0;
+        }
+        if (a || changed) ArmAllThreads(a);  // again each second: threads made since get it too
+        int w = std::min(g_watch.written.load(), kWatchHits);
+        for (int i = g_watch.logged.load(); i < w; ++i) {
+            const WatchHit& h = g_watch.ring[i];
+            std::string m;
+            char b[64];
+            for (int k = 0; k < h.n; ++k) {
+                std::snprintf(b, sizeof(b), " 0x%llX", static_cast<unsigned long long>(h.stack[k] - g_watch.imageBase));
+                m += b;
+            }
+            bool inImage = h.rip > g_watch.imageBase && h.rip < g_watch.imageBase + g_watch.imageSize;
+            SHVI_LOG("watch: write #%d by %s0x%llX, value now %llu, stack%s", i + 1, inImage ? "rva " : "",
+                     static_cast<unsigned long long>(inImage ? h.rip - g_watch.imageBase : h.rip),
+                     static_cast<unsigned long long>(h.value), m.c_str());
+        }
+        g_watch.logged = w;
+    }
+}
+
+void InstallWriteWatch(const std::wstring& exeDir, std::uintptr_t imageBase, std::size_t imageSize) {
+    char v[8];
+    DWORD len = GetEnvironmentVariableA("SHVI_WATCH", v, sizeof(v));
+    if (!len || v[0] != '1') return;
+    g_watch.file = exeDir + L"\\shvi\\watch.txt";
+    g_watch.imageBase = imageBase;
+    g_watch.imageSize = imageSize;
+    AddVectoredExceptionHandler(1, &WatchHandler);
+    CloseHandle(CreateThread(nullptr, 0, &WatchThread, nullptr, 0, nullptr));
+    SHVI_LOG("watch: on, address read from shvi\\watch.txt");
 }
 
 // --- thread layout check: a read-only detour on script_call (TASKS T1.2) ---
@@ -1549,6 +1668,7 @@ private:
         NativeBindReport rep = BindNativeTable(t, build_, exe.image.begin, exe.image.size, readId, engine_);
         SHVI_LOG("gta6: %s", rep.log.c_str());
         InstallNativeTrace(t, exe.image.begin, exe.image.size);
+        InstallWriteWatch(host.exeDir, exe.image.begin, exe.image.size);
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);
