@@ -20,6 +20,14 @@
 #include <shvi/ui.hpp>
 
 #include <algorithm>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef near
+#undef far
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -369,6 +377,7 @@ public:
                                      "player.nogravity", "player.entitygravity", "player.nocollision"}},
             {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.sweat", "player.clean", "player.extinguish"}},
             {C::Player, "Story", {"player.bringsecond", "player.stoptasks"}},
+            {C::Player, "Money", {"player.cashfill"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
             {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.givecount", "weapon.give",
@@ -604,6 +613,39 @@ private:
         // SET_ENTITY_COORDS(entity, pos, 4 flags, float): layout verified; the script-typical call passes
         // the flags false and -1.0f.
         A::SET_ENTITY_COORDS(c.Target(), p, false, false, false, false, -1.0f);
+    }
+
+    // The amount field of Jason's cash record, or null. Checked: the hash before the vtable, a vtable in the
+    // title image range, the cash GUID. The record sat at the same address in every run so far: tried first.
+    static std::uint32_t* FindJasonCash() {
+#ifdef _WIN32
+        constexpr std::uint64_t kGuid = 0x1DF675BB8FEEB0F6ull;
+        auto check = [](std::uintptr_t guidAt) -> std::uint32_t* {
+            MEMORY_BASIC_INFORMATION m{};
+            std::uintptr_t rec = guidAt - 0x30;  // the hash; the vtable follows, the amount is at +0x20
+            if (!VirtualQuery(reinterpret_cast<void*>(rec), &m, sizeof(m)) || m.State != MEM_COMMIT ||
+                !(m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) ||
+                rec + 0x38 > reinterpret_cast<std::uintptr_t>(m.BaseAddress) + m.RegionSize)
+                return nullptr;
+            const auto* w = reinterpret_cast<const std::uint64_t*>(rec);
+            if ((w[0] & 0xFFFFFFFFull) != 0x58DD14DAull || (w[1] >> 40) != 0x7Full || w[6] != kGuid) return nullptr;
+            return reinterpret_cast<std::uint32_t*>(rec + 0x20);
+        };
+        static std::uintptr_t cached = 0xE08C25460;
+        if (auto* q = check(cached)) return q;
+        for (std::uintptr_t a = 0xD00000000ull; a < 0x1100000000ull;) {
+            MEMORY_BASIC_INFORMATION m{};
+            if (!VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m))) break;
+            std::uintptr_t base = reinterpret_cast<std::uintptr_t>(m.BaseAddress), end = base + m.RegionSize;
+            if (m.State == MEM_COMMIT && (m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(m.Protect & PAGE_GUARD)) {
+                for (std::uintptr_t p = (base + 7) & ~std::uintptr_t(7); p + 8 <= end; p += 8)
+                    if (*reinterpret_cast<const std::uint64_t*>(p) == kGuid)
+                        if (auto* q = check(p)) { cached = p; return q; }
+            }
+            a = end;
+        }
+#endif
+        return nullptr;
     }
 
     static constexpr int kVitals = 6;  // the engine accepts index 0..5
@@ -1021,6 +1063,18 @@ private:
         Float(C::Player, "player.regen", "Health recharge multiplier", {"SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER", "GET_PLAYER_INDEX"},
               1.0f, 0.0f, 20.0f, 0.5f,
               [](Ctx&, Feature& f) { A::SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER(A::GET_PLAYER_INDEX(), f.f); });
+        // Jason's cash is an inventory item (inventory 0xC0000003); its record holds the amount 0x18 after the
+        // vtable, the GUID 0x28 after it. Found in the live game on 2026-11-29 (purchases go through it, read back
+        // by _0x816B3FF0E9A2B799). The game caps cash carried at 20 000. Writing the amount there alone kept
+        // purchases working (2026-11-29, 18:34); writing other copies too had broken them.
+        Action(C::Player, "player.cashfill", "Cash: fill up to 20 000 $ (Jason)", {}, [](Ctx&, Feature&) {
+            std::uint32_t* q = FindJasonCash();
+            if (!q) { Log("trainer: cash record not found"); return; }
+            char b[96];
+            std::snprintf(b, sizeof(b), "trainer: cash %u -> 20000", *q);
+            *q = 20000;
+            Log(b);
+        });
         Action(C::Player, "player.clearwanted", "Clear wanted level", {"CLEAR_PLAYER_WANTED_LEVEL"},
                [](Ctx& c, Feature&) { A::CLEAR_PLAYER_WANTED_LEVEL(c.ped); });
         Toggle(C::Player, "player.neverwanted", "Never wanted", {"CLEAR_PLAYER_WANTED_LEVEL", "SET_MAX_WANTED_LEVEL", "GET_PLAYER_WANTED_LEVEL"},
