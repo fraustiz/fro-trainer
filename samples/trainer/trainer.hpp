@@ -338,13 +338,13 @@ public:
     }
 
     // SHVI_RADIO_LOG=1: logs the player's radio station and whether they are in a vehicle when either
-    // changes (checked every 250 ms), to line up with KLBF's radio probe (KLBF_RADIO_DIR).
+    // changes (checked every 50 ms), and tells KLBF's radio (KLBF_RADIO_DIR) which follows the station's stream.
     void StepRadioLog(std::uint32_t now) {
         static const bool on = [] {
             const char* v = std::getenv("SHVI_RADIO_LOG");
             return v && v[0] == '1';
         }();
-        if (!on || now - radioLogAt_ < 250 || !exists_("GET_PLAYER_RADIO_STATION_INDEX")) return;
+        if (!on || now - radioLogAt_ < 50 || !exists_("GET_PLAYER_RADIO_STATION_INDEX")) return;
         radioLogAt_ = now;
         int station = A::GET_PLAYER_RADIO_STATION_INDEX();
         int inVeh = ctx_.inVehicle ? 1 : 0;
@@ -354,6 +354,21 @@ public:
         char b[96];
         std::snprintf(b, sizeof(b), "radio: station %d, in vehicle %d", station, inVeh);
         Log(b);
+#ifdef _WIN32
+        // Told to KLBF's radio (same process) through Local\KlbfRadioState: magic, change count,
+        // station, in vehicle.
+        static volatile std::int32_t* state = []() -> volatile std::int32_t* {
+            HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 64, L"Local\\KlbfRadioState");
+            if (!h) return nullptr;
+            return static_cast<volatile std::int32_t*>(MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 64));
+        }();
+        if (state) {
+            state[2] = station;
+            state[3] = inVeh;
+            state[0] = 0x4F494452;  // "RDIO"
+            InterlockedIncrement(reinterpret_cast<volatile LONG*>(&state[1]));
+        }
+#endif
     }
     std::uint32_t radioLogAt_ = 0;
     int radioStation_ = -1000;
