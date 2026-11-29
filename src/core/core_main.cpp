@@ -68,8 +68,11 @@ thread_local bool t_inTickCallback = false;  // natives allowed, WAIT not
 // ------------------------------------------------------------------ keyboard
 LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto orig = reinterpret_cast<WNDPROC>(g->origWndProc.load());
-    if (auto ev = TranslateKeyMessage(msg, w, l); ev && !g->guard.Latched())
+    if (auto ev = TranslateKeyMessage(msg, w, l); ev && !g->guard.Latched()) {
+        static std::atomic<int> logged{0};
+        if (ev->down && logged.fetch_add(1) < 20) SHVI_LOG("keyboard: key 0x%02X down", ev->vk);
         g->keys.Run(ev->vk, ev->down ? 1 : 0);
+    }
     return g->windowAnsi ? CallWindowProcA(orig, hwnd, msg, w, l) : CallWindowProcW(orig, hwnd, msg, w, l);
 }
 
