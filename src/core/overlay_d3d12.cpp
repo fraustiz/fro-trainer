@@ -1,4 +1,5 @@
 // GENERIC. D3D12 overlay. See overlay_d3d12.h for the contract.
+#include <algorithm>
 #include "overlay_d3d12.h"
 
 #include "log.h"
@@ -595,6 +596,17 @@ void DrawFrame(void* p) {
 
     ImGui::SetCurrentContext(c.imgui);
     ImGuiIO& io = ImGui::GetIO();
+    // A chain shown 1:1 from the top left (DXGI_SCALING_NONE, KLBF Lab v26.11.15's letterbox) may have buffers
+    // bigger than its window: only the client-sized top-left part is seen, so the menu is laid out in that part.
+    float drawW = float(d.Width), drawH = float(d.Height);
+    if (d.Scaling == DXGI_SCALING_NONE) {
+        HWND hwnd = nullptr;
+        RECT rc{};
+        if (SUCCEEDED(sc3->GetHwnd(&hwnd)) && hwnd && GetClientRect(hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+            drawW = std::min(drawW, float(rc.right));
+            drawH = std::min(drawH, float(rc.bottom));
+        }
+    }
     io.DisplaySize = ImVec2(float(d.Width), float(d.Height));
     io.DeltaTime = 1.0f / 60.0f;
     ImGui_ImplDX12_NewFrame();
@@ -610,7 +622,7 @@ void DrawFrame(void* p) {
         G->generationSeenAt = now;
     }
     const bool stale = now - G->generationSeenAt > kStaleFrameMs;
-    if (frame && !stale) DrawItems(c, dl, *frame, float(d.Width), float(d.Height));
+    if (frame && !stale) DrawItems(c, dl, *frame, drawW, drawH);
     if (G->testPattern) dl->AddRectFilled(ImVec2(8, 8), ImVec2(72, 40), IM_COL32(255, 0, 255, 255));
     ImGui::Render();
     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), c.list);
