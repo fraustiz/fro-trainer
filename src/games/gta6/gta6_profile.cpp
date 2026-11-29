@@ -56,7 +56,9 @@
 #include <intrin.h>
 #include <windows.h>
 
+#include <array>
 #include <atomic>
+#include <utility>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
@@ -620,6 +622,109 @@ bool InstallLinkHook(std::uintptr_t fn) {
     g_link.original = reinterpret_cast<void (*)(void*)>(original);
     g_link.target = target;
     return MH_EnableHook(target) == MH_OK;
+}
+
+// --- native trace: read-only detours on chosen handlers (SHVI_TRACE_NATIVES) ---
+// SHVI_TRACE_NATIVES=NAME,NAME,... detours those handlers and logs each call: the argument cells, the 32 bytes
+// behind any cell that points into readable memory (script structs such as a stat id), and the return cells.
+// The handler always runs unchanged. At most kTraceLines lines per native.
+constexpr int kTraceSlots = 16, kTraceLines = 300;
+struct TraceSlot {
+    std::string name;
+    rage::ViNativeHandler original = nullptr;
+    std::atomic<int> lines{0};
+};
+TraceSlot g_trace[kTraceSlots];
+
+bool SehRead32(std::uint64_t p, std::uint8_t* out) {
+    if (p < 0x10000 || p > 0x7FFFFFFFFFFFull) return false;
+    __try {
+        std::memcpy(out, reinterpret_cast<const void*>(p), 32);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void TraceCall(int slot, rage::ViNativeContext* c, bool after) {
+    TraceSlot& t = g_trace[slot];
+    if (!c || !c->args) return;
+    std::string m = t.name + (after ? " ret" : " (");
+    char b[160];
+    std::uint32_t n = c->argCount < 8 ? c->argCount : 8;
+    if (!after) {
+        for (std::uint32_t i = 0; i < n; ++i) {
+            std::snprintf(b, sizeof(b), "%s0x%llX", i ? ", " : "", static_cast<unsigned long long>(c->args[i]));
+            m += b;
+        }
+        m += ")";
+    } else if (c->ret && c->retCount) {
+        std::snprintf(b, sizeof(b), " 0x%llX", static_cast<unsigned long long>(c->ret[0]));
+        m += b;
+    }
+    for (std::uint32_t i = 0; i < n; ++i) {
+        std::uint8_t d[32];
+        if (!SehRead32(c->args[i], d)) continue;
+        std::snprintf(b, sizeof(b), " | [%u]", i);
+        m += b;
+        for (int k = 0; k < 32; k += 4) {
+            std::uint32_t w;
+            std::memcpy(&w, d + k, 4);
+            std::snprintf(b, sizeof(b), " %08X", w);
+            m += b;
+        }
+    }
+    SHVI_LOG("trace: %s", m.c_str());
+}
+
+template <int I>
+void TraceDetour(rage::ViNativeContext* c) {
+    TraceSlot& t = g_trace[I];
+    bool log = t.lines.fetch_add(1) < kTraceLines;
+    if (log) TraceCall(I, c, false);
+    t.original(c);
+    if (log) TraceCall(I, c, true);
+}
+
+template <int... I>
+constexpr std::array<rage::ViNativeHandler, sizeof...(I)> TraceDetours(std::integer_sequence<int, I...>) {
+    return {&TraceDetour<I>...};
+}
+
+void InstallNativeTrace(const NativeTable& t, std::uintptr_t imageBase, std::size_t imageSize) {
+    char buf[1024];
+    DWORD len = GetEnvironmentVariableA("SHVI_TRACE_NATIVES", buf, sizeof(buf));
+    if (!len || len >= sizeof(buf)) return;
+    static const auto detours = TraceDetours(std::make_integer_sequence<int, kTraceSlots>{});
+    MH_STATUS st = MH_Initialize();
+    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) return;
+    std::string list(buf, len);
+    int slot = 0;
+    std::size_t pos = 0;
+    while (pos <= list.size() && slot < kTraceSlots) {
+        std::size_t end = list.find(',', pos);
+        std::string name = list.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        pos = end == std::string::npos ? list.size() + 1 : end + 1;
+        if (name.empty()) continue;
+        const NativeEntry* e = nullptr;
+        for (const auto& x : t.natives)
+            if (x.name == name) e = &x;
+        if (!e || !e->rva || e->rva >= imageSize) {
+            SHVI_LOG("trace: %s not in the native table", name.c_str());
+            continue;
+        }
+        auto target = reinterpret_cast<void*>(imageBase + e->rva);
+        void* original = nullptr;
+        g_trace[slot].name = name;
+        if (MH_CreateHook(target, reinterpret_cast<void*>(detours[slot]), &original) != MH_OK ||
+            MH_EnableHook(target) != MH_OK) {
+            SHVI_LOG("trace: %s could not be detoured", name.c_str());
+            continue;
+        }
+        g_trace[slot].original = reinterpret_cast<rage::ViNativeHandler>(original);
+        SHVI_LOG("trace: %s detoured at rva 0x%X", name.c_str(), e->rva);
+        ++slot;
+    }
 }
 
 // --- thread layout check: a read-only detour on script_call (TASKS T1.2) ---
@@ -1429,6 +1534,7 @@ private:
         };
         NativeBindReport rep = BindNativeTable(t, build_, exe.image.begin, exe.image.size, readId, engine_);
         SHVI_LOG("gta6: %s", rep.log.c_str());
+        InstallNativeTrace(t, exe.image.begin, exe.image.size);
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);
