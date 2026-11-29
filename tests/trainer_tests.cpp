@@ -303,16 +303,12 @@ void TestWorldUsesNearbyEntitiesOnly() {
     CHECK(Count("SET_VEHICLE_FIXED") == 3);
 }
 
-void TestPedCashGoesToNearbyPedsOnly() {
+void TestPedCashBlocked() {
     Fixture fx;
-    const shvi_entity_ref a{5, 5}, b{6, 6};
-    g_peds = {a, b, kPed};
+    g_peds = {shvi_entity_ref{5, 5}, kPed};
     fx.Frame();
-    fx.t.Find("world.pedcash")->i = 42000;
-    fx.t.Activate("world.givepedcash");
-    CHECK(Count("SET_PED_MONEY") == 2);  // never the player
-    for (auto& c : g_calls)
-        if (c.hash == H("SET_PED_MONEY")) CHECK(!(c.args[0] == kPed.lo && c.args[1] == kPed.hi) && c.args[2] == 42000);
+    fx.t.Activate("world.givepedcash");  // faulted and froze the game: must not call the native
+    CHECK(Count("SET_PED_MONEY") == 0);
     fx.t.Activate("misc.logcash");
     CHECK(Count("GET_PED_MONEY") == 2);
 }
@@ -495,7 +491,7 @@ int main() {
     TestWaypoint();
     TestTimeAndWeather();
     TestWorldUsesNearbyEntitiesOnly();
-    TestPedCashGoesToNearbyPedsOnly();
+    TestPedCashBlocked();
     TestMenuBuilds();
     TestStatusLine();
     TestSetWantedAndVitals();

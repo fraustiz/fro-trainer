@@ -1628,7 +1628,7 @@ private:
             for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) A::SET_ENTITY_HEALTH(p, 0, none, false, false);
         });
         // There is no native for the player's balance. SET_PED_MONEY sets the cash a ped carries (a u16 on a ped
-        // component, so at most 65535): the idea is to rob or kill the ped and collect it. Not seen in game yet.
+        // component, so at most 65535): the idea is to rob or kill the ped and collect it. Tried in game: it faults and the game froze.
         Int(C::World, "world.pedcash", "Cash to put on nearby peds", {}, 65000, 1000, 65000, 1000, [](Ctx&, Feature&) {});
         Action(C::World, "world.givepedcash", "Put cash on nearby pedestrians", {"SET_PED_MONEY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
             int n = 0;
@@ -1637,7 +1637,7 @@ private:
                 ++n;
             }
             Log("trainer: cash set on " + std::to_string(n) + " pedestrians");
-        });
+        }).blocked = "SET_PED_MONEY faulted on 22 of 34 peds and froze the game (2026-11-29)";
         // Deleting takes the address of a 16-byte reference and clears it (0x144AB70F0). The player's own
         // vehicle was not removed in run 55; these work on the entities around the player instead.
         Action(C::World, "world.deletevehicles", "Delete nearby vehicles", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
