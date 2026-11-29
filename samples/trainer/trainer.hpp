@@ -390,12 +390,12 @@ public:
             {C::Teleport, "Coordinates", {"tp.x", "tp.y", "tp.z", "tp.fill", "tp.go", "tp.streamed", "tp.streamedstop"}},
             {C::World, "Population", {"world.traffic", "world.holdtraffic", "world.peds", "world.holdpeds", "world.holdambient",
                                       "world.flee", "world.nocops", "world.notrains", "world.noboats"}},
-            {C::World, "Nearby", {"world.radius", "world.cleararea", "world.killpeds", "world.freezepeds", "world.deletepeds",
+            {C::World, "Nearby", {"world.radius", "world.cleararea", "world.killpeds", "world.pedcash", "world.givepedcash", "world.freezepeds", "world.deletepeds",
                                   "world.deletevehicles", "world.explodevehicles", "world.repairvehicles", "world.launchvehicles",
                                   "world.stopfires"}},
             {C::World, "Physics", {"world.explosiontype", "world.explosion", "world.gravity", "world.pause"}},
             {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.clearfx", "misc.tcstrength", "misc.radionext"}},
-            {C::Misc, "Logging", {"misc.logpos", "misc.logmodel", "misc.character", "misc.probe", "misc.counts"}},
+            {C::Misc, "Logging", {"misc.logpos", "misc.logmodel", "misc.logcash", "misc.character", "misc.probe", "misc.counts"}},
         };
         std::vector<std::pair<const char*, Feature*>> out;
         std::vector<const Feature*> placed;
@@ -1627,6 +1627,17 @@ private:
         Action(C::World, "world.killpeds", "Kill nearby pedestrians", {"SET_ENTITY_HEALTH", "GET_ENTITY_COORDS"}, [this, none](Ctx& c, Feature&) {
             for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) A::SET_ENTITY_HEALTH(p, 0, none, false, false);
         });
+        // There is no native for the player's balance. SET_PED_MONEY sets the cash a ped carries (a u16 on a ped
+        // component, so at most 65535): the idea is to rob or kill the ped and collect it. Not seen in game yet.
+        Int(C::World, "world.pedcash", "Cash to put on nearby peds", {}, 65000, 1000, 65000, 1000, [](Ctx&, Feature&) {});
+        Action(C::World, "world.givepedcash", "Put cash on nearby pedestrians", {"SET_PED_MONEY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
+            int n = 0;
+            for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) {
+                A::SET_PED_MONEY(p, Find("world.pedcash")->i);
+                ++n;
+            }
+            Log("trainer: cash set on " + std::to_string(n) + " pedestrians");
+        });
         // Deleting takes the address of a 16-byte reference and clears it (0x144AB70F0). The player's own
         // vehicle was not removed in run 55; these work on the entities around the player instead.
         Action(C::World, "world.deletevehicles", "Delete nearby vehicles", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
@@ -1703,6 +1714,12 @@ private:
             char b[128];
             std::snprintf(b, sizeof(b), "trainer: position %.3f, %.3f, %.3f heading %.1f deg", p.x, p.y, p.z, A::GET_ENTITY_HEADING(c.Target()) * kRadToDeg);
             Log(b);
+        });
+        Action(C::Misc, "misc.logcash", "Log cash carried (me and nearest ped)", {"GET_PED_MONEY", "GET_ENTITY_COORDS"}, [](Ctx& c, Feature&) {
+            auto near = Nearby(c, SHVI_ENTITY_PED, 30.0f, true);
+            std::string m = "trainer: cash carried: me " + std::to_string(A::GET_PED_MONEY(c.ped));
+            m += near.empty() ? ", no ped within 30 m" : ", nearest ped " + std::to_string(A::GET_PED_MONEY(near[0]));
+            Log(m);
         });
         Action(C::Misc, "misc.logmodel", "Log model of player and vehicle", {"GET_ENTITY_MODEL"}, [](Ctx& c, Feature&) {
             char b[128];
