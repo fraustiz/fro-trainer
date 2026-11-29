@@ -332,6 +332,7 @@ public:
         if (settings.showStatus) UpdateStatus();
         CheckSpawnWatch();
         StepRetry();
+        StepReveal();
         StepCollectionScan();
     }
 
@@ -402,6 +403,7 @@ public:
             {C::World, "Nearby", {"world.radius", "world.cleararea", "world.killpeds", "world.pedcash", "world.givepedcash", "world.freezepeds", "world.deletepeds",
                                   "world.deletevehicles", "world.explodevehicles", "world.repairvehicles", "world.launchvehicles",
                                   "world.stopfires"}},
+            {C::World, "Map", {"world.fowid", "world.revealmap"}},
             {C::World, "Physics", {"world.explosiontype", "world.explosion", "world.gravity", "world.pause"}},
             {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.clearfx", "misc.tcstrength", "misc.radionext"}},
             {C::Misc, "Logging", {"misc.logpos", "misc.logmodel", "misc.logcash", "misc.character", "misc.probe", "misc.counts"}},
@@ -952,6 +954,31 @@ private:
             Log(m);
         }
     }
+    // Map reveal: SET_MINIMAP_FOW_REVEAL_COORDINATE over a grid wider than the map, kRevealPerTick points a tick.
+    static constexpr float kRevealMinX = -10000, kRevealMaxX = 10000, kRevealMinY = -16000, kRevealMaxY = 10000,
+                           kRevealStep = 200;
+    static constexpr int kRevealPerTick = 400;
+    struct RevealState {
+        bool active = false;
+        int next = 0;
+        std::uint32_t fog = 0;
+    } reveal_;
+    static int RevealCols() { return static_cast<int>((kRevealMaxX - kRevealMinX) / kRevealStep) + 1; }
+    static int RevealRows() { return static_cast<int>((kRevealMaxY - kRevealMinY) / kRevealStep) + 1; }
+    void StepReveal() {
+        if (!reveal_.active) return;
+        const int cols = RevealCols(), total = cols * RevealRows();
+        for (int k = 0; k < kRevealPerTick && reveal_.next < total; ++k, ++reveal_.next) {
+            float x = kRevealMinX + (reveal_.next % cols) * kRevealStep, y = kRevealMinY + (reveal_.next / cols) * kRevealStep;
+            A::SET_MINIMAP_FOW_REVEAL_COORDINATE(V(x, y, 0.0f), reveal_.fog);
+        }
+        if (reveal_.next >= total) {
+            reveal_.active = false;
+            char b[96];
+            std::snprintf(b, sizeof(b), "trainer: map reveal done, %d points, fog id 0x%08X", total, reveal_.fog);
+            Log(b);
+        }
+    }
     void StepRetry() {
         if (!retry_.active || ctx_.nowMs < retry_.next || !Valid(ctx_.ped)) return;
         if (retry_.ped) SpawnPed(ctx_, retry_.model);
@@ -1075,6 +1102,23 @@ private:
             *q = 20000;
             Log(b);
         });
+        // The fog id (the native's Hash) is not known: one candidate per press, the log says which was used.
+        ChoiceList(C::World, "world.fowid", "Map reveal: fog id to try", {}, {"0", "current character", "jason", "lucia"},
+                   [](Ctx&, Feature&) {});
+        { Feature& rf = Action(C::World, "world.revealmap", "Reveal the whole map (fog)",
+                               {"SET_MINIMAP_FOW_REVEAL_COORDINATE", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"},
+                               [this](Ctx&, Feature&) {
+                                   int o = Find("world.fowid")->i;
+                                   reveal_.fog = o == 0 ? 0u
+                                                 : o == 1 ? static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()))
+                                                 : o == 2 ? HashName32("jason") : HashName32("lucia");
+                                   reveal_.next = 0;
+                                   reveal_.active = true;
+                                   char b[80];
+                                   std::snprintf(b, sizeof(b), "trainer: map reveal started, fog id 0x%08X", reveal_.fog);
+                                   Log(b);
+                               });
+          rf.guess = true; }  // the Hash argument is a guess
         Action(C::Player, "player.clearwanted", "Clear wanted level", {"CLEAR_PLAYER_WANTED_LEVEL"},
                [](Ctx& c, Feature&) { A::CLEAR_PLAYER_WANTED_LEVEL(c.ped); });
         Toggle(C::Player, "player.neverwanted", "Never wanted", {"CLEAR_PLAYER_WANTED_LEVEL", "SET_MAX_WANTED_LEVEL", "GET_PLAYER_WANTED_LEVEL"},
