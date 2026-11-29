@@ -628,11 +628,12 @@ bool InstallLinkHook(std::uintptr_t fn) {
 // SHVI_TRACE_NATIVES=NAME,NAME,... detours those handlers and logs each call: the argument cells, the 32 bytes
 // behind any cell that points into readable memory (script structs such as a stat id), and the return cells.
 // The handler always runs unchanged. At most kTraceLines lines per native.
-constexpr int kTraceSlots = 16, kTraceLines = 300;
+constexpr int kTraceSlots = 160, kTraceLines = 300, kTraceRangeLines = 40;
 struct TraceSlot {
     std::string name;
     rage::ViNativeHandler original = nullptr;
     std::atomic<int> lines{0};
+    int max = kTraceLines;
 };
 TraceSlot g_trace[kTraceSlots];
 
@@ -680,7 +681,7 @@ void TraceCall(int slot, rage::ViNativeContext* c, bool after) {
 template <int I>
 void TraceDetour(rage::ViNativeContext* c) {
     TraceSlot& t = g_trace[I];
-    bool log = t.lines.fetch_add(1) < kTraceLines;
+    bool log = t.lines.fetch_add(1) < t.max;
     if (log) TraceCall(I, c, false);
     t.original(c);
     if (log) TraceCall(I, c, true);
@@ -692,13 +693,25 @@ constexpr std::array<rage::ViNativeHandler, sizeof...(I)> TraceDetours(std::inte
 }
 
 void InstallNativeTrace(const NativeTable& t, std::uintptr_t imageBase, std::size_t imageSize) {
-    char buf[1024];
+    char buf[1024], rng[64];
     DWORD len = GetEnvironmentVariableA("SHVI_TRACE_NATIVES", buf, sizeof(buf));
-    if (!len || len >= sizeof(buf)) return;
+    DWORD rlen = GetEnvironmentVariableA("SHVI_TRACE_RVA_RANGE", rng, sizeof(rng));
+    if ((!len || len >= sizeof(buf)) && (!rlen || rlen >= sizeof(rng))) return;
+    if (len >= sizeof(buf)) len = 0;
     static const auto detours = TraceDetours(std::make_integer_sequence<int, kTraceSlots>{});
     MH_STATUS st = MH_Initialize();
     if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) return;
     std::string list(buf, len);
+    // SHVI_TRACE_RVA_RANGE=0xLO-0xHI: every native of the table whose handler lies there, kTraceRangeLines each.
+    if (rlen && rlen < sizeof(rng)) {
+        unsigned long long lo = 0, hi = 0;
+        if (std::sscanf(rng, "%llx-%llx", &lo, &hi) == 2)
+            for (const auto& x : t.natives)
+                if (x.rva >= lo && x.rva <= hi) {
+                    if (!list.empty()) list += ',';
+                    list += x.name;
+                }
+    }
     int slot = 0;
     std::size_t pos = 0;
     while (pos <= list.size() && slot < kTraceSlots) {
@@ -722,6 +735,7 @@ void InstallNativeTrace(const NativeTable& t, std::uintptr_t imageBase, std::siz
             continue;
         }
         g_trace[slot].original = reinterpret_cast<rage::ViNativeHandler>(original);
+        if (pos > len + 1 || !len) g_trace[slot].max = kTraceRangeLines;
         SHVI_LOG("trace: %s detoured at rva 0x%X", name.c_str(), e->rva);
         ++slot;
     }
