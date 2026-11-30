@@ -276,6 +276,7 @@ struct Item {
     std::string tag;          // a short badge drawn before the value ("EXP", "12/40")
     Color tagColor{90, 90, 100, 230};
     std::string hint;         // shown in the footer while the item is selected
+    std::string detail;       // a button's text on the right (a vehicle's make)
     bool dim = false;         // drawn greyed out (still selectable)
     bool Selectable() const { return kind != Section; }
 };
@@ -306,6 +307,41 @@ public:
     Page& Dim(bool d = true) {
         if (!items_.empty()) items_.back().dim = d;
         return *this;
+    }
+    Page& Detail(std::string text) {
+        if (!items_.empty()) items_.back().detail = std::move(text);
+        return *this;
+    }
+
+    // A page the user narrows by typing (Menu::Type): it then shows the rows whose label or detail
+    // holds every typed word (case ignored), each under its section heading.
+    Page& Searchable(bool on = true) {
+        searchable_ = on;
+        return *this;
+    }
+    bool IsSearchable() const { return searchable_; }
+    const std::string& Filter() const { return filter_; }
+    void SetFilter(std::string f) {
+        if (!searchable_) return;
+        if (!filtered_) {
+            all_ = items_;
+            filtered_ = true;
+        }
+        filter_ = std::move(f);
+        items_.clear();
+        const Item* section = nullptr;
+        for (const Item& it : all_) {
+            if (it.kind == Item::Section) {
+                section = &it;
+                continue;
+            }
+            if (!Matches(it, filter_)) continue;
+            if (section) {
+                items_.push_back(*section);
+                section = nullptr;
+            }
+            items_.push_back(it);
+        }
     }
 
     Page& Button(std::string label, std::function<void()> fn) {
@@ -372,8 +408,29 @@ public:
     }
 
 private:
+    static std::string Lower(std::string s) {
+        for (char& c : s)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return s;
+    }
+    static bool Matches(const Item& it, const std::string& filter) {
+        const std::string hay = Lower(it.label + " " + it.detail);
+        std::size_t i = 0;
+        const std::string f = Lower(filter);
+        while (i < f.size()) {
+            while (i < f.size() && f[i] == ' ') ++i;
+            std::size_t j = f.find(' ', i);
+            if (j == std::string::npos) j = f.size();
+            if (j > i && hay.find(f.substr(i, j - i)) == std::string::npos) return false;
+            i = j;
+        }
+        return true;
+    }
     std::string title_;
     std::vector<Item> items_;
+    bool searchable_ = false, filtered_ = false;
+    std::string filter_;
+    std::vector<Item> all_;  // every row of a searchable page, once a filter was set
 };
 
 // The value an item shows on the right. Toggles show ON/OFF (drawn as a switch by Layout); sliders and
@@ -396,6 +453,7 @@ inline std::string ValueText(const Item& i, bool selected = false) {
         v = i.options[static_cast<std::size_t>(std::clamp(*i.ival, 0, int(i.options.size()) - 1))];
         break;
     case Item::Submenu: return ">";
+    case Item::Button: return i.detail;
     default: return "";
     }
     return selected ? "<  " + v + "  >" : v;
@@ -468,6 +526,20 @@ public:
         return s;
     }
 
+    // A typed character (letter, digit, space) for a searchable page; ignored elsewhere.
+    void Type(char c) {
+        if (!open_) return;
+        Frame& f = stack_.back();
+        auto* p = const_cast<Page*>(f.page);  // pages are owned (non-const) by this menu
+        if (!p->IsSearchable() || p->Filter().size() >= 30) return;
+        if (c == ' ' && (p->Filter().empty() || p->Filter().back() == ' ')) return;
+        p->SetFilter(p->Filter() + c);
+        f.cursor = Settle(*p, 0, +1);
+        f.top = 0;
+    }
+    // True while a searchable page is open: typed keys belong to the menu, not the game.
+    bool Searching() const { return open_ && Current().IsSearchable(); }
+
     void Handle(Action a) {
         if (a == Action::Open) {
             open_ = !open_;
@@ -475,6 +547,15 @@ public:
         }
         if (!open_ || a == Action::None) return;
         Frame& f = stack_.back();
+        if (a == Action::Back && f.page->IsSearchable() && !f.page->Filter().empty()) {  // Backspace erases first
+            auto* p = const_cast<Page*>(f.page);
+            std::string s = p->Filter();
+            s.pop_back();
+            p->SetFilter(std::move(s));
+            f.cursor = Settle(*p, 0, +1);
+            f.top = 0;
+            return;
+        }
         const auto& items = f.page->Items();
         int n = static_cast<int>(items.size());
         if (a == Action::Back) {
@@ -590,8 +671,29 @@ public:
             }
         }
 
+        // the search field of a searchable page, between the tabs and the rows
+        if (p.IsSearchable()) {
+            const float bh = 0.040f, by = st.y + st.headerHeight - bh - 0.022f, bw = w * 0.55f;
+            rect(x0, by, bw, bh, Color{0, 0, 0, 45}).radius = bh * 0.25f;
+            {
+                DrawCmd& o = rect(x0, by, bw, bh, Color{255, 255, 255, 90});
+                o.radius = bh * 0.25f;
+                o.thickness = 0.0011f;
+            }
+            const float ss = st.itemScale * 0.85f;
+            text("SEARCH", x0 + st.padX, mid(by, bh, ss), ss, font::Condensed, st.textDim, Align::Left);
+            const float tx = x0 + st.padX * 2.0f + width("SEARCH", ss, font::Condensed);
+            if (p.Filter().empty())
+                text("Type a name or a make", tx, mid(by, bh, ss), ss, st.font, st.textDim, Align::Left);
+            else
+                text(FitText(p.Filter() + "_", x0 + bw - st.padX - tx, ss, st.font, st), tx, mid(by, bh, ss), ss, st.font, st.text,
+                     Align::Left);
+        }
+
         // rows
         const float listTop = st.y + st.headerHeight, pitch = st.itemHeight;
+        if (n == 0 && p.IsSearchable())
+            text("No match", x0 + st.padX, mid(listTop, pitch, st.itemScale), st.itemScale, st.font, st.textDim, Align::Left);
         const float lineW = w * 0.94f;
         if (shown > 0) rect(x0, listTop - st.separatorHeight, lineW, st.separatorHeight, st.separator);
         for (int row = 0; row < shown; ++row) {
@@ -694,6 +796,13 @@ public:
             case Item::Submenu:
                 text(">", vr, ty, st.itemScale, st.font, tc, Align::Right);
                 right = vr - width(">", st.itemScale, st.font) - st.padX;
+                break;
+            case Item::Button:
+                if (!it.detail.empty()) {
+                    const std::string d = FitText(it.detail, w * 0.3f, st.itemScale, st.font, st);
+                    text(d, vr, ty, st.itemScale, st.font, dimc, Align::Right);
+                    right = vr - width(d, st.itemScale, st.font) - st.padX;
+                }
                 break;
             default: break;
             }
@@ -1018,10 +1127,23 @@ public:
     static void OnKey(std::uint32_t key, int isDown, void* user) {
         auto* q = static_cast<InputQueue*>(user);
         if (!q || !isDown) return;
+        // letters, top-row digits and space also go to the typed-text queue (Menu::Type)
+        char ch = 0;
+        if (key >= 'A' && key <= 'Z') ch = static_cast<char>(key - 'A' + 'a');
+        else if (key >= '0' && key <= '9') ch = static_cast<char>(key);
+        else if (key == 0x20) ch = ' ';
         Action a = q->map_.Map(key);
-        if (a == Action::None) return;
         std::lock_guard lock(q->mu_);
-        if (q->pending_.size() < 64) q->pending_.push_back(a);  // bounded: a stalled script can't grow it
+        if (ch && q->chars_.size() < 64) q->chars_.push_back(ch);
+        if (a != Action::None && q->pending_.size() < 64) q->pending_.push_back(a);  // bounded: a stalled script can't grow it
+    }
+    // The next typed character, or 0.
+    char PopChar() {
+        std::lock_guard lock(mu_);
+        if (chars_.empty()) return 0;
+        char c = chars_.front();
+        chars_.pop_front();
+        return c;
     }
 
     Action Pop() {
@@ -1036,6 +1158,7 @@ private:
     KeyMap map_;
     std::mutex mu_;
     std::deque<Action> pending_;
+    std::deque<char> chars_;
 };
 
 }  // namespace shvi::ui

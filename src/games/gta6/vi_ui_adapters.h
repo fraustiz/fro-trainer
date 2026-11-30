@@ -37,12 +37,24 @@ inline constexpr std::array<std::uint32_t, 14> kMenuControls{{
     Joaat("INPUT_AIM"),             Joaat("INPUT_MELEE_ATTACK"),
 }};
 static_assert(Joaat("INPUT_MOVE_LR") == 0x4D8FB4C1u, "the hash scripts pass for INPUT_MOVE_LR");
+// What letter keys do on foot and in a vehicle, held back while the user types into a menu search.
+// Names from GTA V; a name this build lacks disables nothing.
+inline constexpr std::array<std::uint32_t, 22> kTypingControls{{
+    Joaat("INPUT_MOVE_LR"),      Joaat("INPUT_MOVE_UD"),         Joaat("INPUT_SPRINT"),       Joaat("INPUT_JUMP"),
+    Joaat("INPUT_ENTER"),        Joaat("INPUT_DUCK"),            Joaat("INPUT_COVER"),        Joaat("INPUT_RELOAD"),
+    Joaat("INPUT_TALK"),         Joaat("INPUT_CONTEXT"),         Joaat("INPUT_PICKUP"),       Joaat("INPUT_DETONATE"),
+    Joaat("INPUT_SPECIAL_ABILITY"), Joaat("INPUT_MAP"),          Joaat("INPUT_VEH_ACCELERATE"), Joaat("INPUT_VEH_BRAKE"),
+    Joaat("INPUT_VEH_MOVE_LR"),  Joaat("INPUT_VEH_EXIT"),        Joaat("INPUT_VEH_HORN"),     Joaat("INPUT_VEH_HANDBRAKE"),
+    Joaat("INPUT_VEH_HEADLIGHT"), Joaat("INPUT_LOOK_BEHIND"),
+}};
 
 // Calls DISABLE_CONTROL_ACTION(group, control, disableRelated) the way the VM does:
 // three 8-byte cells, no results.
-inline void DisableControls(rage::ViNativeHandler disableControlAction, std::uint32_t group = 0) {
+template <std::size_t N = kMenuControls.size()>
+inline void DisableControls(rage::ViNativeHandler disableControlAction, std::uint32_t group = 0,
+                            const std::array<std::uint32_t, N>& controls = kMenuControls) {
     if (!disableControlAction) return;
-    for (std::uint32_t c : kMenuControls) {
+    for (std::uint32_t c : controls) {
         std::uint64_t args[3] = {group, c, 0};
         std::uint64_t ret[4] = {};
         rage::ViNativeContext ctx{args, ret, 3, 0};

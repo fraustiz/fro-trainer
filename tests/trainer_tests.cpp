@@ -327,7 +327,11 @@ void TestMenuBuilds() {
         sawCount = sawCount || (d.text.find('/') != std::string::npos && d.text.find(' ') == std::string::npos);  // the "usable/total" tag
     }
     CHECK(sawPlayer && sawCount);
-    // open the first page (its first row is a section heading) and toggle its first item through the menu
+    // the vehicle page comes first; without a catalog it says it is waiting for one
+    CHECK(menu.Root().Items()[0].label == "Vehicles" && menu.Root().Items()[0].page->IsSearchable());
+    CHECK(menu.Root().Items()[0].page->Items().size() == 1 && menu.Root().Items()[0].page->Items()[0].dim);
+    // open the Player page (its first row is a section heading) and toggle its first item through the menu
+    menu.Handle(shvi::ui::Action::Down);
     menu.Handle(shvi::ui::Action::Select);
     CHECK(menu.Current().Items()[0].kind == shvi::ui::Item::Section && menu.Cursor() == 1);
     menu.Handle(shvi::ui::Action::Select);

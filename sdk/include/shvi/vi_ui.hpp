@@ -26,6 +26,7 @@ inline constexpr std::uint64_t UI_DRAW_RECT = sdk::EngineHash("UI_DRAW_RECT");
 inline constexpr std::uint64_t UI_DRAW_TEXT = sdk::EngineHash("UI_DRAW_TEXT");
 inline constexpr std::uint64_t UI_DRAW_RECT_EX = sdk::EngineHash("UI_DRAW_RECT_EX");
 inline constexpr std::uint64_t UI_DISABLE_MENU_CONTROLS = sdk::EngineHash("UI_DISABLE_MENU_CONTROLS");
+inline constexpr std::uint64_t UI_DISABLE_TYPING_CONTROLS = sdk::EngineHash("UI_DISABLE_TYPING_CONTROLS");
 }  // namespace engine
 
 constexpr std::uint32_t PackRgba(const ui::Color& c) {
@@ -59,5 +60,10 @@ private:
 };
 
 inline void DisableMenuControls() { invoke<void>(engine::UI_DISABLE_MENU_CONTROLS); }
+// While the user types into a menu search: letter keys stop moving the player. No-op on older hosts.
+inline void DisableTypingControls() {
+    static const bool has = native_exists(engine::UI_DISABLE_TYPING_CONTROLS);
+    if (has) invoke<void>(engine::UI_DISABLE_TYPING_CONTROLS);
+}
 
 }  // namespace shvi::vi

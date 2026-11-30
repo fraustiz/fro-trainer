@@ -274,6 +274,7 @@ public:
     // Which features can run in this build. Call once the host has bound its native table, and again
     // whenever that may have changed (cheap: one lookup per needed native).
     void Refresh() {
+        PollCatalog();
         haveCore_ = exists_("PLAYER_PED_ID");
         for (auto& f : features_) {
             f.missing.clear();
@@ -508,6 +509,13 @@ public:
                                              "Camera, screen effects, radio, logging"};
         Page* pages[static_cast<int>(Category::Count)] = {};
         for (int c = 0; c < static_cast<int>(Category::Count); ++c) pages[c] = &menu.AddPage(CategoryName(static_cast<Category>(c)));
+        // Vehicles first: the game's own catalog, by make, searchable by typing.
+        {
+            Page& cars = menu.AddPage("Vehicles");
+            cars.Searchable();
+            menu.Root().Submenu("Vehicles", cars).Hint("Every vehicle of the game, by make. Type to search.");
+            BuildVehiclePage(cars);
+        }
         Page& set = menu.AddPage("SETTINGS");
         for (int c = 0; c < static_cast<int>(Category::Count); ++c) {
             int total = 0, usable = 0;
@@ -722,6 +730,69 @@ private:
     }
     // Queues the model for the game's vehicle cheat; the vehicle shows up beside the player shortly after
     // (no handle, not seated; the previous cheat vehicle goes away).
+    struct Car {
+        ModelKey key = 0;
+        std::string name, make;
+    };
+    // The game's vehicle catalog through ScriptHook (VI_VEHICLE_CATALOG): asked once, read on the game's
+    // cheat-input job, kept for the session. carsVersion_ changes when it arrives so the menu is rebuilt.
+    void PollCatalog() {
+        if (!cars_.empty() || catalogGone_) return;
+        static const std::uint64_t kCount = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG");
+        if (!shvi::native_exists(kCount)) return;
+        const int n = static_cast<int>(static_cast<std::int64_t>(shvi::invoke<std::uint64_t>(kCount)));
+        if (n == -2) {
+            catalogGone_ = true;
+            Log("trainer: this game build has no vehicle catalog; Spawn > Model still works");
+            return;
+        }
+        if (n <= 0) return;  // being read; asked again at the next refresh
+        static const std::uint64_t kKey = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_KEY"),
+                                   kName = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_NAME"),
+                                   kMake = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_MAKE");
+        auto str = [](std::uint64_t p) { return p ? std::string(reinterpret_cast<const char*>(p)) : std::string(); };
+        for (int i = 0; i < n; ++i) {
+            Car c;
+            c.key = shvi::invoke<std::uint64_t>(kKey, i);
+            c.name = str(shvi::invoke<std::uint64_t>(kName, i));
+            c.make = str(shvi::invoke<std::uint64_t>(kMake, i));
+            if (c.key) cars_.push_back(std::move(c));
+        }
+        ++carsVersion_;
+        char b[96];
+        std::snprintf(b, sizeof(b), "trainer: %zu vehicles in the catalog", cars_.size());
+        Log(b);
+    }
+    void BuildVehiclePage(shvi::ui::Page& page) {
+        if (cars_.empty()) {
+            page.Button(catalogGone_ ? "No vehicle catalog in this game build" : "Reading the game's vehicle list...", nullptr)
+                .Dim()
+                .Hint(catalogGone_ ? "Spawn > Model still spawns the listed models." : "It appears once the game has loaded.");
+            return;
+        }
+        std::string section = "\x01";
+        for (const Car& c : cars_) {
+            const std::string heading = c.name.empty() ? "Unnamed models" : c.make.empty() ? "Other" : c.make;
+            if (heading != section) {
+                page.Section(heading);
+                section = heading;
+            }
+            char hex[24];
+            std::snprintf(hex, sizeof(hex), "0x%016llX", static_cast<unsigned long long>(c.key));
+            const ModelKey key = c.key;
+            page.Button(c.name.empty() ? hex : c.name, [this, key] { CheatVehicle(key); })
+                .Detail(c.make)
+                .Hint("Enter: spawns it next to you.  Type to search, Backspace erases.");
+        }
+    }
+    std::vector<Car> cars_;
+    int carsVersion_ = 0;
+    bool catalogGone_ = false;
+
+public:
+    int CarsVersion() const { return carsVersion_; }
+
+private:
     void CheatVehicle(ModelKey model) {
         if (!model) { Log("trainer: no model selected"); return; }
         const std::uint64_t queued = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_CHEAT_SPAWN_VEHICLE"), model);

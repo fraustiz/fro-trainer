@@ -543,6 +543,60 @@ static shvi::ui::Menu MakeDemoMenu(bool* toggle, int* count, float* scale, int* 
     return m;
 }
 
+TEST(ui_search_page_filters_by_typed_words) {
+    using namespace shvi::ui;
+    int spawned = -1;
+    Menu m("TRAINER");
+    Page& cars = m.AddPage("Vehicles");
+    cars.Searchable();
+    m.Root().Submenu("Vehicles", cars);
+    cars.Section("Bravado");
+    cars.Button("Banshee", [&] { spawned = 0; }).Detail("Bravado");
+    cars.Button("Buffalo", [&] { spawned = 1; }).Detail("Bravado");
+    cars.Section("Grotti");
+    cars.Button("Turismo", [&] { spawned = 2; }).Detail("Grotti");
+    m.SetOpen(true);
+    m.Type('x');  // the root page is not searchable
+    CHECK(!m.Searching());
+    m.Handle(Action::Select);
+    CHECK(m.Searching() && m.Cursor() == 1);
+    for (char c : std::string("gro")) m.Type(c);
+    CHECK(cars.Filter() == "gro" && cars.Items().size() == 2);  // the make matches: its heading and Turismo
+    CHECK(cars.Items()[0].kind == Item::Section && m.Cursor() == 1);
+    m.Handle(Action::Select);
+    CHECK(spawned == 2);
+    m.Handle(Action::Back);  // erases a letter, stays on the page
+    CHECK(cars.Filter() == "gr" && m.Searching());
+    m.Handle(Action::Back);
+    m.Handle(Action::Back);
+    for (char c : std::string(" bravado  ban")) m.Type(c);  // leading and doubled spaces are dropped
+    CHECK(cars.Filter() == "bravado ban" && cars.Items().size() == 2 && cars.Items()[1].label == "Banshee");
+    for (char c : std::string("zz")) m.Type(c);
+    CHECK(cars.Items().empty());
+    auto list = m.Layout(ViStyle());
+    bool noMatch = false, field = false;
+    for (auto& d : list) {
+        noMatch = noMatch || d.text == "No match";
+        field = field || d.text == "bravado banzz_";
+    }
+    CHECK(noMatch && field);
+    for (int i = 0; i < 14; ++i) m.Handle(Action::Back);  // 13 letters erased, then the page is left
+    CHECK(cars.Filter().empty() && cars.Items().size() == 5 && !m.Searching());
+    CHECK(ValueText(cars.Items()[1]) == "Bravado");  // a button shows its detail on the right
+}
+
+TEST(ui_input_queue_keeps_typed_characters) {
+    using namespace shvi::ui;
+    InputQueue q;
+    InputQueue::OnKey('B', 1, &q);
+    InputQueue::OnKey('7', 1, &q);
+    InputQueue::OnKey(0x20, 1, &q);
+    InputQueue::OnKey('C', 0, &q);  // key up: nothing
+    InputQueue::OnKey(vk::Down, 1, &q);
+    CHECK(q.PopChar() == 'b' && q.PopChar() == '7' && q.PopChar() == ' ' && q.PopChar() == 0);
+    CHECK(q.Pop() == Action::Down && q.Pop() == Action::None);
+}
+
 TEST(ui_menu_opens_navigates_and_wraps) {
     using shvi::ui::Action;
     bool t = false; int c = 0; float s = 0.5f; int ch = 0;

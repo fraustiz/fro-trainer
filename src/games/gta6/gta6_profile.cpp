@@ -1255,6 +1255,7 @@ std::uintptr_t EngineTlsBlock() {
 // T2.8: UI_DISABLE_MENU_CONTROLS, once DISABLE_CONTROL_ACTION is bound from the native table.
 rage::ViNativeHandler g_disableControlAction = nullptr;
 void UiDisableMenuControls() { gta6::DisableControls(g_disableControlAction); }
+void UiDisableTypingControls() { gta6::DisableControls(g_disableControlAction, 0, gta6::kTypingControls); }
 
 std::uint64_t NowUs() {
     static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
@@ -1673,11 +1674,18 @@ private:
         InstallNativeTrace(t, exe.image.begin, exe.image.size);
         InstallWriteWatch(host.exeDir, exe.image.begin, exe.image.size);
         if (gta6::InstallCheatVehicle(exe.image.begin, exe.image.size))
+        {
             engine_.Bind<int(std::uint64_t)>(EngineHash("VI_CHEAT_SPAWN_VEHICLE"), &gta6::CheatSpawnVehicleQueue);
+            engine_.Bind<int()>(EngineHash("VI_VEHICLE_CATALOG"), &gta6::VehicleCatalog);
+            engine_.Bind<std::uint64_t(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_KEY"), &gta6::VehicleCatalogKey);
+            engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_NAME"), &gta6::VehicleCatalogName);
+            engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_MAKE"), &gta6::VehicleCatalogMake);
+        }
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);
             engine_.Bind<void()>(EngineHash("UI_DISABLE_MENU_CONTROLS"), &UiDisableMenuControls);
+            engine_.Bind<void()>(EngineHash("UI_DISABLE_TYPING_CONTROLS"), &UiDisableTypingControls);
         }
         logUi();
     }

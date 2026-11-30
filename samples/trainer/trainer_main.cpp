@@ -208,6 +208,7 @@ void ScriptMain(void*) {
     auto menu = std::make_unique<ui::Menu>("FRO TRAINER");
     std::uint32_t lastRefresh = 0;
     bool built = false, lastExperimental = t.settings.allowExperimental;
+    int lastCars = t.CarsVersion();
     int lastUsable = -1, keyLog = 0;
 
     api()->log("trainer: started, F4 opens the menu");
@@ -220,7 +221,8 @@ void ScriptMain(void*) {
             t.Refresh();
             int usable = 0;
             for (auto& f : t.Features()) usable += t.Usable(f) ? 1 : 0;
-            if (!built || usable != lastUsable || lastExperimental != t.settings.allowExperimental) {
+            if (!built || usable != lastUsable || lastExperimental != t.settings.allowExperimental || lastCars != t.CarsVersion()) {
+                lastCars = t.CarsVersion();
                 bool wasOpen = built && menu->IsOpen();
                 std::vector<int> path = built ? menu->Path() : std::vector<int>{};
                 menu = std::make_unique<ui::Menu>("FRO TRAINER");
@@ -271,7 +273,10 @@ void ScriptMain(void*) {
                 api()->log(b);
             }
         }
+        for (char ch; (ch = g_input.PopChar()) != 0;)
+            if (menu->IsOpen()) menu->Type(ch);
         if (menu->IsOpen()) vi::DisableMenuControls();
+        if (menu->Searching()) vi::DisableTypingControls();
 
         if (t.settings.showStatus && !t.Status().empty()) {  // a small dark pill at the top left
             ui::DrawCmd bg, d;
