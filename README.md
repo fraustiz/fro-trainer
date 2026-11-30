@@ -12,6 +12,24 @@ de modpapi**. Ce dépôt contient son ScriptHook (premier commit, importé tel q
   Le calque sait dessiner des rectangles arrondis, en dégradé, en contour ou penchés (`UI_DRAW_RECT_EX`) et charge
   une police étroite. `SHVI_TRAINER_LOOK=zrox` ou `classic` donne les autres looks.
 - **Station de radio** transmise à KLBF (`Local\KlbfRadioState`, avec `SHVI_RADIO_LOG=1`).
+- **Favoris** : flèche droite sur un véhicule l'ajoute ou le retire (un cœur rose le marque) ; la page Favorites
+  est en tête de Vehicles. Ils sont gardés dans `shvi\trainer_favorites.txt`.
+- **Options d'apparition** : monter au volant du véhicule qui vient d'apparaître, et garder le véhicule précédent
+  (ScriptHook marque la dernière voiture de triche comme déjà retirée, comme le jeu le fait lui-même).
+- **Manette** (XInput) : RB + croix gauche ouvre le menu, la croix navigue, A valide, B revient.
+- **Fonctions expérimentales actives d'office**, avec leur badge `EXP` (plus d'interrupteur dans Settings).
+- **Mise à jour depuis le menu** : la ligne « FRO Trainer update » interroge les versions publiées de ce dépôt.
+  Entrée télécharge `trainer.asi` et `shvi_core.dll`, vérifie leur SHA-256 donné par GitHub et les met à la place
+  des fichiers en cours ; la nouvelle version tourne au prochain lancement du jeu. `FRO_NO_UPDATE_CHECK=1` évite
+  la vérification au démarrage.
+
+### Publier une version
+
+1. Monter `fro::kVersion` dans `samples/trainer/fro_update.hpp` (par exemple `0.2.0`), compiler, lancer les tests.
+2. Pousser, puis publier la version avec les deux fichiers sous ces noms exacts :
+   `gh release create v0.2.0 build/shvi/plugins/trainer.asi build/Release/shvi_core.dll --title "FRO Trainer 0.2.0"`.
+
+Le trainer propose la mise à jour quand le tag de la dernière version est plus récent que sa propre version.
 
 Tout cela vise un seul build : l'exe Xbox Series `game_scarlett_master.exe` 1.0.2.1 (horodatage 1794606036).
 ScriptHook vérifie les octets du jeu avant chaque branchement et coupe la fonction sur un autre build.

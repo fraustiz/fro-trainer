@@ -9,6 +9,7 @@
 // A feature is offered only when the installed native table binds every native it calls; install
 // nativedb/db/<build>/native_table_full.json as <game>\shvi\natives\<build>.json to get the full set.
 #include "trainer.hpp"
+#include "fro_update.hpp"
 
 #include <shvi/platform.h>
 #include <shvi/vi_ui.hpp>
@@ -241,6 +242,31 @@ void ScriptMain(void*) {
         t.SetFavoritesFile(shviDir + "trainer_favorites.txt");
     }
 
+#if defined(_WIN32)
+    // Updates from GitHub: this trainer.asi and the shvi_core.dll that loaded it. Checked once at start
+    // (FRO_NO_UPDATE_CHECK=1 skips that); the "FRO Trainer update" row checks again and installs.
+    std::vector<fro::Updater::Target> updateTargets;
+    {
+        auto pathOf = [](HMODULE m) {
+            char p[MAX_PATH] = {};
+            DWORD n = GetModuleFileNameA(m, p, MAX_PATH);
+            return (n > 0 && n < MAX_PATH) ? std::string(p, n) : std::string();
+        };
+        HMODULE self = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(&ScriptMain), &self))
+            if (std::string p = pathOf(self); !p.empty()) updateTargets.push_back({"trainer.asi", p});
+        if (HMODULE core = GetModuleHandleA("shvi_core.dll"))
+            if (std::string p = pathOf(core); !p.empty()) updateTargets.push_back({"shvi_core.dll", p});
+    }
+    fro::Updater updater(fro::kVersion, updateTargets, [](const std::string& m) { api()->log(m.c_str()); });
+    updater.CleanOld();
+    {
+        const char* off = std::getenv("FRO_NO_UPDATE_CHECK");
+        if (!updateTargets.empty() && !(off && !std::strcmp(off, "1"))) updater.Check();
+    }
+#endif
+
     std::vector<AutoStep> autorun = LoadAutorun(shviDir);
     CommandFile commands;
     commands.path = shviDir + "trainer_cmd.txt";
@@ -273,6 +299,13 @@ void ScriptMain(void*) {
                 std::vector<int> path = built ? menu->Path() : std::vector<int>{};
                 menu = std::make_unique<ui::Menu>("FRO TRAINER");
                 t.BuildMenu(*menu);
+#if defined(_WIN32)
+                if (!updateTargets.empty())
+                    menu->Root()
+                        .Button("FRO Trainer update", [&updater] { updater.Select(); })
+                        .TagFn([&updater] { return updater.Badge(); })
+                        .Hint("Enter: looks for a new version on GitHub and installs it. It runs at the next game start.");
+#endif
                 menu->RestorePath(path);
                 menu->SetOpen(wasOpen);
                 if (usable != lastUsable) t.LogAvailability();

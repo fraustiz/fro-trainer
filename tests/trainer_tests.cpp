@@ -1,6 +1,7 @@
 // Trainer logic against a fake host: which natives each feature calls, with which cells, and that
 // nothing is called when the native table does not bind what a feature needs.
 #include "../samples/trainer/trainer.hpp"
+#include "../samples/trainer/fro_update.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -590,7 +591,141 @@ void TestStatusLine() {
 
 }  // namespace
 
+// FRO Trainer updates against a fake GitHub: check, install with SHA-256 checks, roll back on a failure.
+namespace upd {
+std::string ReadFile(const std::filesystem::path& p) {
+    std::string out;
+    fro::ReadWhole(p.string(), out);
+    return out;
+}
+int CountOld(const std::filesystem::path& dir) {
+    int n = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) n += e.path().filename().string().find(".old-") != std::string::npos;
+    return n;
+}
+}  // namespace upd
+
+void TestUpdater() {
+    namespace fs = std::filesystem;
+    CHECK(fro::Sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(fro::Newer(fro::ParseVersion("v0.2.0"), fro::ParseVersion("0.1.0")));
+    CHECK(!fro::Newer(fro::ParseVersion("v0.1.0"), fro::ParseVersion("0.1.0")));
+    CHECK(fro::Newer(fro::ParseVersion("v1.0"), fro::ParseVersion("0.9.9")) && fro::ParseVersion("v1.0").ok);
+    CHECK(!fro::ParseVersion("latest").ok);
+
+    const std::string newTrainer = "MZ new trainer", newCore = "MZ new core";
+    const std::string base = "https://github.com/fraustiz/fro-trainer/releases/download/v0.2.0/";
+    auto release = [&](const std::string& coreSha) {
+        return std::string("{\"tag_name\": \"v0.2.0\", \"name\": \"FRO Trainer 0.2.0\", \"assets\": [") +
+               "{\"name\":\"trainer.asi\",\"uploader\":{\"login\":\"fraustiz\"},\"digest\":\"sha256:" + fro::Sha256Hex(newTrainer) +
+               "\",\"browser_download_url\":\"" + base + "trainer.asi\"}," +
+               "{\"name\":\"shvi_core.dll\",\"digest\":\"sha256:" + coreSha + "\",\"browser_download_url\":\"" + base + "shvi_core.dll\"}," +
+               "{\"name\":\"evil.dll\",\"digest\":null,\"browser_download_url\":\"https://example.com/evil.dll\"}" +
+               "], \"body\": \"Notes with \\\"quotes\\\"\"}";
+    };
+    const fro::Release r = fro::ParseRelease(release(fro::Sha256Hex(newCore)));
+    CHECK(r.tag == "v0.2.0" && r.assets.size() == 2);  // the foreign URL is dropped
+    CHECK(r.Find("trainer.asi") && r.Find("trainer.asi")->sha256 == fro::Sha256Hex(newTrainer));
+    CHECK(r.Find("shvi_core.dll") && r.Find("shvi_core.dll")->url == base + "shvi_core.dll" && !r.Find("evil.dll"));
+
+    const fs::path dir = fs::temp_directory_path() / "fro_update_test";
+    std::error_code ec;
+    const fs::path trainerPath = dir / "plugins" / "trainer.asi", corePath = dir / "shvi_core.dll";
+    auto reset = [&] {
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir / "plugins");
+        fro::WriteWhole(trainerPath.string(), "MZ old trainer");
+        fro::WriteWhole(corePath.string(), "MZ old core");
+    };
+    std::map<std::string, std::pair<int, std::string>> web;  // url -> status, body
+    int fetches = 0;
+    fro::Fetch fetch = [&](const std::string& url, std::string& body, int& status, std::string& err) {
+        ++fetches;
+        auto it = web.find(url);
+        status = it == web.end() ? 0 : it->second.first;
+        body = it == web.end() ? std::string() : it->second.second;
+        err = status ? "HTTP " + std::to_string(status) : "no answer";
+        return status == 200;
+    };
+    std::vector<std::string> logs;
+    auto log = [&](const std::string& m) { logs.push_back(m); };
+    const std::vector<fro::Updater::Target> targets = {{"trainer.asi", trainerPath.string()}, {"shvi_core.dll", corePath.string()}};
+    web[fro::kLatestUrl] = {200, release(fro::Sha256Hex(newCore))};
+    web[base + "trainer.asi"] = {200, newTrainer};
+    web[base + "shvi_core.dll"] = {200, newCore};
+
+    // a newer release: check, then install both files; the running ones are moved aside
+    reset();
+    {
+        fro::Updater u("0.1.0", targets, log, fetch, fro::Sha256Hex, false);
+        CHECK(u.GetState() == fro::Updater::State::Idle && u.Badge() == "v0.1.0");
+        u.Select();
+        CHECK(u.GetState() == fro::Updater::State::Available && u.Badge() == "NEW v0.2.0");
+        u.Select();
+        CHECK(u.GetState() == fro::Updater::State::Installed && u.Badge().find("RESTART") != std::string::npos);
+        CHECK(upd::ReadFile(trainerPath) == newTrainer && upd::ReadFile(corePath) == newCore);
+        CHECK(upd::CountOld(dir / "plugins") == 1 && upd::CountOld(dir) == 1);
+        CHECK(!fs::exists(trainerPath.string() + ".new"));
+        const int before = fetches;
+        u.Select();  // installed: Enter does nothing more
+        CHECK(fetches == before);
+        u.CleanOld();  // at the next start
+        CHECK(upd::CountOld(dir / "plugins") == 0 && upd::CountOld(dir) == 0);
+    }
+    // the core's download does not match GitHub's SHA-256: nothing is replaced
+    reset();
+    web[fro::kLatestUrl] = {200, release(fro::Sha256Hex("something else"))};
+    {
+        fro::Updater u("0.1.0", targets, log, fetch, fro::Sha256Hex, false);
+        u.Check();
+        u.Install();
+        CHECK(u.GetState() == fro::Updater::State::Failed && u.Error().find("SHA-256") != std::string::npos);
+        CHECK(upd::ReadFile(trainerPath) == "MZ old trainer" && upd::ReadFile(corePath) == "MZ old core");
+        CHECK(upd::CountOld(dir / "plugins") == 0 && upd::CountOld(dir) == 0);
+    }
+    // the second file cannot be written: the first swap is undone
+    reset();
+    web[fro::kLatestUrl] = {200, release(fro::Sha256Hex(newCore))};
+    {
+        const std::vector<fro::Updater::Target> broken = {{"trainer.asi", trainerPath.string()},
+                                                          {"shvi_core.dll", (dir / "missing" / "shvi_core.dll").string()}};
+        fro::Updater u("0.1.0", broken, log, fetch, fro::Sha256Hex, false);
+        u.Check();
+        u.Install();
+        CHECK(u.GetState() == fro::Updater::State::Failed && u.Error().find("cannot write") != std::string::npos);
+        CHECK(upd::ReadFile(trainerPath) == "MZ old trainer" && upd::CountOld(dir / "plugins") == 0);
+    }
+    // not a Windows module
+    reset();
+    web[base + "trainer.asi"] = {200, "<html>"};
+    {
+        fro::Updater u("0.1.0", targets, log, fetch, fro::Sha256Hex, false);
+        u.Check();
+        u.Install();
+        CHECK(u.GetState() == fro::Updater::State::Failed && upd::ReadFile(trainerPath) == "MZ old trainer");
+    }
+    // already the latest, no release yet, no network
+    {
+        fro::Updater same("0.2.0", targets, log, fetch, fro::Sha256Hex, false);
+        same.Check();
+        CHECK(same.GetState() == fro::Updater::State::UpToDate && same.Badge().find("UP TO DATE") != std::string::npos);
+        same.Install();  // nothing to install
+        CHECK(same.GetState() == fro::Updater::State::UpToDate);
+        web[fro::kLatestUrl] = {404, "{\"message\":\"Not Found\"}"};
+        fro::Updater none("0.1.0", targets, log, fetch, fro::Sha256Hex, false);
+        none.Check();
+        CHECK(none.GetState() == fro::Updater::State::NoRelease);
+        web.erase(fro::kLatestUrl);
+        fro::Updater offline("0.1.0", targets, log, fetch, fro::Sha256Hex, false);
+        offline.Select();
+        CHECK(offline.GetState() == fro::Updater::State::Failed && offline.Badge() == "FAILED");
+    }
+    fs::remove_all(dir, ec);
+}
+
+
 int main() {
+    TestUpdater();
     TestMetaTable();
     TestEveryNeedIsANamedNative();
     TestNothingBoundMeansNothingCalled();
