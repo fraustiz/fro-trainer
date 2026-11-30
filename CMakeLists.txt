@@ -112,6 +112,8 @@ shvi_add_mod(hello_engine SOURCES samples/hello_engine/hello_engine.c NO_INSTALL
 shvi_add_mod(menu_demo SOURCES samples/menu_demo/menu_demo.cpp NO_INSTALL)
 # The trainer: mod-menu logic on the generated NativeDB wrappers (sdk/include/shvi/natives_full.hpp).
 shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp NO_INSTALL)
+# KLBF radio companion: tells KLBF's radio the player's station, without the trainer.
+shvi_add_mod(klbf_radio SOURCES samples/klbf_radio/klbf_radio.cpp NO_INSTALL)
 
 # ---------------------------------------------------------------- portable engine (sim, PS5 runtime)
 include(cmake/engine.cmake)
