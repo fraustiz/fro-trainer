@@ -1,3 +1,33 @@
+# FRO Trainer
+
+Un trainer pour GTA VI (mode histoire, hors ligne), construit sur **[ScriptHook VI](https://github.com/modpapi/scripthook-vi)
+de modpapi**. Ce dépôt contient son ScriptHook (premier commit, importé tel quel) et les ajouts de FRO Trainer par-dessus.
+
+## Ce que FRO Trainer ajoute
+
+- **Apparition de véhicules** par la fonction des codes de triche du jeu : tout modèle, chargé ou non, apparaît à côté du joueur.
+- **Page Vehicles** : le catalogue de véhicules du jeu avec les noms et marques affichés en jeu, rangé par type
+  (voitures, motos, vélos, quads, hélicoptères, avions, bateaux, trains) puis par marque, avec une recherche au clavier.
+- **Menu au style des réglages de GTA VI** : panneau violet, onglets penchés, interrupteurs et curseurs roses.
+  Le calque sait dessiner des rectangles arrondis, en dégradé, en contour ou penchés (`UI_DRAW_RECT_EX`) et charge
+  une police étroite. `SHVI_TRAINER_LOOK=zrox` ou `classic` donne les autres looks.
+- **Station de radio** transmise à KLBF (`Local\KlbfRadioState`, avec `SHVI_RADIO_LOG=1`).
+
+Tout cela vise un seul build : l'exe Xbox Series `game_scarlett_master.exe` 1.0.2.1 (horodatage 1794606036).
+ScriptHook vérifie les octets du jeu avant chaque branchement et coupe la fonction sur un autre build.
+
+## Crédits
+
+- **ScriptHook VI** : [modpapi/scripthook-vi](https://github.com/modpapi/scripthook-vi). Tout le cœur, le SDK et la NativeDB
+  viennent de là ; le reste de ce README est le sien.
+- **Z-ROX** (GPL-3.0-or-later) : les adresses et octets de la triche véhicule, du catalogue de modèles et de
+  `Text_GetString`, ainsi que le look du menu `BannerStyle`, sont repris de ses tables et de son `Menu.hx`.
+- Les valeurs de type de véhicule ont été relevées dans les handlers `IS_THIS_MODEL_A_*` du jeu.
+
+Il n'y a aucun fichier du jeu dans ce dépôt. Il faut sa propre copie du jeu.
+
+---
+
 <h1 align="center">ScriptHook VI</h1>
 
 <p align="center">
