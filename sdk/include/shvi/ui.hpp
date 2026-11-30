@@ -97,7 +97,74 @@ struct Style {
     Color text{240, 240, 245, 255}, textDim{125, 125, 135, 255}, textSelected{255, 255, 255, 255}, title{255, 255, 255, 255};
     Color subText{190, 190, 200, 255}, sectionText{236, 72, 153, 255}, hint{165, 165, 175, 255};
     Color switchOn{52, 211, 153, 255}, switchOff{70, 70, 82, 255}, knob{245, 245, 245, 255};
+
+    // Banner look (BannerStyle below). With bannerName set the header shows that name centred on a
+    // vertical gradient from `header` to `bannerBottom`, with `bannerTag` under it and an accent edge on
+    // the left; the sub-header then names the page in capitals and the footer carries
+    // "name  -  k / n", the selected item's hint going to a box under the menu.
+    std::string bannerName, bannerTag;
+    Color bannerBottom{14, 14, 20, 240};
+    float bannerEdge = 0.0f;                    // width of the accent edge on the banner's left
+    float selectedEdge = 0.0022f;               // width of the edge on the selected row's left
+    Color selectedEdgeColor{255, 255, 255, 255};
+    Color counterText{190, 190, 200, 255};      // "k / n" in the sub-header
+    float separatorHeight = 0.0f;               // a thin line above and below the rows
+    Color separator{42, 42, 42, 255};
+    bool toggleText = false;                    // ON / OFF in words instead of a switch
+    Color toggleOnSelected{19, 128, 58, 255}, toggleOffSelected{102, 102, 102, 255};
+    bool dimValues = false;                     // values of unselected rows in textDim
 };
+
+// The Z-ROX mod menu's look (GPL-3.0-or-later, crates/zrox/menu/Menu.hx): its 1920x1080 sizes at its
+// 1.5 scale, as screen fractions, and its colours. `name` goes on the banner.
+inline Style BannerStyle(std::string name) {
+    Style s;
+    s.x = 72.0f / 1920.0f;
+    s.y = 72.0f / 1080.0f;
+    s.width = 690.0f / 1920.0f;
+    s.headerHeight = 144.0f / 1080.0f;
+    s.accentHeight = 6.0f / 1080.0f;
+    s.subHeight = 54.0f / 1080.0f;
+    s.itemHeight = 54.0f / 1080.0f;
+    s.footerHeight = 39.0f / 1080.0f;
+    s.padX = 21.0f / 1920.0f;
+    s.maxVisible = 10;
+    s.titleFont = font::Bold;
+    s.titleScale = 0.95f;
+    s.subScale = 0.34f;
+    s.itemScale = 0.40f;
+    s.tagScale = 0.25f;
+    s.hintScale = 0.34f;
+    s.rootCaption = "MAIN MENU";
+    s.bannerName = std::move(name);
+    s.bannerTag = "MOD MENU";
+    s.bannerEdge = 6.0f / 1920.0f;
+    s.selectedEdge = 6.0f / 1920.0f;
+    const Color accent{47, 212, 107, 255};
+    s.accent = accent;
+    s.header = {22, 22, 22, 255};
+    s.bannerBottom = {5, 5, 5, 255};
+    s.sub = {0, 0, 0, 242};
+    s.background = {0, 0, 0, 209};
+    s.highlight = {242, 242, 242, 255};
+    s.section = {0, 0, 0, 242};
+    s.footer = {0, 0, 0, 242};
+    s.text = {242, 242, 242, 255};
+    s.textDim = {154, 154, 154, 255};
+    s.textSelected = {12, 12, 12, 255};
+    s.title = {242, 242, 242, 255};
+    s.subText = accent;
+    s.counterText = {154, 154, 154, 255};
+    s.sectionText = accent;
+    s.hint = {242, 242, 242, 255};
+    s.selectedEdgeColor = accent;
+    s.separatorHeight = 1.5f / 1080.0f;
+    s.toggleText = true;
+    s.switchOn = accent;
+    s.switchOff = {154, 154, 154, 255};
+    s.dimValues = true;
+    return s;
+}
 
 // Width of `s` at `scale` in face `font`, in screen widths (0..1).
 inline float TextWidth(const std::string& s, float scale, int face, const Style& st) {
@@ -396,10 +463,34 @@ public:
         // top of a text line of `scale` centred in a row at y of height h
         auto mid = [&](float y, float h, float scale) { return y + (h - scale * st.textHeight) * 0.5f; };
 
-        // header: title on a dark band, accent stripe below
-        rect(st.x, st.y, st.width, st.headerHeight, st.header);
-        text(FitText(p.Title(), st.width - 2 * st.padX, st.titleScale, st.titleFont, st), st.x + st.padX * 1.5f,
-             mid(st.y, st.headerHeight, st.titleScale), st.titleScale, st.titleFont, st.title, Align::Left);
+        const bool banner = !st.bannerName.empty();
+        if (banner) {
+            // banner: the menu's name on a dark vertical gradient, an accent edge on the left
+            constexpr int kBands = 12;
+            const float bh = st.headerHeight / kBands;
+            for (int b = 0; b < kBands; ++b) {
+                const float t = (static_cast<float>(b) + 0.5f) / kBands;
+                auto mix = [t](std::uint8_t a, std::uint8_t c) {
+                    return static_cast<std::uint8_t>(static_cast<float>(a) + (static_cast<float>(c) - static_cast<float>(a)) * t + 0.5f);
+                };
+                rect(st.x, st.y + bh * static_cast<float>(b), st.width, bh + 0.0005f,
+                     {mix(st.header.r, st.bannerBottom.r), mix(st.header.g, st.bannerBottom.g),
+                      mix(st.header.b, st.bannerBottom.b), mix(st.header.a, st.bannerBottom.a)});
+            }
+            if (st.bannerEdge > 0.0f) rect(st.x, st.y, st.bannerEdge, st.headerHeight, st.accent);
+            const float cx = st.x + st.width * 0.5f;
+            text(FitText(st.bannerName, st.width - 2 * st.padX, st.titleScale, st.titleFont, st), cx,
+                 st.y + st.headerHeight * 0.42f - st.titleScale * st.textHeight * 0.5f, st.titleScale, st.titleFont, st.title,
+                 Align::Center);
+            if (!st.bannerTag.empty())
+                text(st.bannerTag, cx, st.y + st.headerHeight * 0.82f - st.tagScale * st.textHeight * 0.5f, st.tagScale, st.font,
+                     st.accent, Align::Center);
+        } else {
+            // header: title on a dark band, accent stripe below
+            rect(st.x, st.y, st.width, st.headerHeight, st.header);
+            text(FitText(p.Title(), st.width - 2 * st.padX, st.titleScale, st.titleFont, st), st.x + st.padX * 1.5f,
+                 mid(st.y, st.headerHeight, st.titleScale), st.titleScale, st.titleFont, st.title, Align::Left);
+        }
         float y = st.y + st.headerHeight;
         rect(st.x, y, st.width, st.accentHeight, st.accent);
         y += st.accentHeight;
@@ -409,11 +500,18 @@ public:
         auto [k, total] = Position();
         std::string count = std::to_string(k) + " / " + std::to_string(total);
         float countW = TextWidth(count, st.subScale, st.font, st);
-        text(count, xr, mid(y, st.subHeight, st.subScale), st.subScale, st.font, st.subText, Align::Right);
+        text(count, xr, mid(y, st.subHeight, st.subScale), st.subScale, st.font, st.counterText, Align::Right);
         std::string where = stack_.size() > 1 || st.rootCaption.empty() ? Breadcrumb() : st.rootCaption;
+        if (banner)
+            for (char& c : where)
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
         text(FitText(where, st.width - 3 * st.padX - countW, st.subScale, st.boldFont, st), st.x + st.padX,
              mid(y, st.subHeight, st.subScale), st.subScale, st.boldFont, st.subText, Align::Left);
         y += st.subHeight;
+        if (st.separatorHeight > 0.0f) {
+            rect(st.x, y, st.width, st.separatorHeight, st.separator);
+            y += st.separatorHeight;
+        }
 
         const float listTop = y;
         const bool scroll = n > vis;
@@ -433,13 +531,20 @@ public:
             }
             bool sel = idx == Cursor();
             rect(st.x, ry, rowW, st.itemHeight, sel ? st.highlight : st.background);
-            if (sel) rect(st.x, ry, 0.0022f, st.itemHeight, st.title);  // a bright edge on the selected row
+            if (sel && st.selectedEdge > 0.0f)  // a bright edge on the selected row
+                rect(st.x, ry, st.selectedEdge, st.itemHeight, st.selectedEdgeColor);
             Color tc = sel ? st.textSelected : (it.dim ? st.textDim : st.text);
             float ty = mid(ry, st.itemHeight, st.itemScale);
 
             // right side, from the edge inwards: value (or switch), then the tag
             float right = xv;
-            if (it.kind == Item::Toggle) {
+            if (it.kind == Item::Toggle && st.toggleText) {
+                const bool on = it.flag && *it.flag;
+                const std::string v = on ? "ON" : "OFF";
+                Color vc = on ? (sel ? st.toggleOnSelected : st.switchOn) : (sel ? st.toggleOffSelected : st.switchOff);
+                text(v, right, ty, st.itemScale, st.boldFont, vc, Align::Right);
+                right -= TextWidth(v, st.itemScale, st.boldFont, st) + st.padX;
+            } else if (it.kind == Item::Toggle) {
                 const float th = st.itemHeight * 0.46f, tw = th * 2.0f / st.aspect, kh = th * 0.70f, kw = kh / st.aspect;
                 const bool on = it.flag && *it.flag;
                 const float tx = right - tw, tyy = ry + (st.itemHeight - th) * 0.5f;
@@ -452,7 +557,7 @@ public:
                 if (!v.empty()) {
                     v = FitText(v, rowW * 0.45f, st.itemScale, st.font, st);
                     float vw = TextWidth(v, st.itemScale, st.font, st);
-                    Color vc = sel ? st.textSelected : (it.kind == Item::Submenu ? st.textDim : tc);
+                    Color vc = sel ? st.textSelected : (it.kind == Item::Submenu || st.dimValues ? st.textDim : tc);
                     text(v, right, ty, st.itemScale, st.font, vc, Align::Right);
                     right -= vw + st.padX;
                 }
@@ -478,6 +583,10 @@ public:
             rect(st.x + rowW, thumbY, scrollW, thumbH, st.accent);
         }
 
+        if (st.separatorHeight > 0.0f) {
+            rect(st.x, fy, st.width, st.separatorHeight, st.separator);
+            fy += st.separatorHeight;
+        }
         // footer: what the selected item does, or the keys
         rect(st.x, fy, st.width, st.footerHeight, st.footer);
         std::string hint;
@@ -494,9 +603,24 @@ public:
                 }
             }
         }
-        if (!hint.empty())
+        if (banner) {
+            // the footer names the menu and the position; the hint goes to a box below, under an accent line
+            const float fs = st.hintScale * 0.8f;
+            text(st.bannerName + "  -  " + count, st.x + st.width * 0.5f, mid(fy, st.footerHeight, fs), fs, st.font, st.textDim,
+                 Align::Center);
+            if (!hint.empty()) {
+                float by = fy + st.footerHeight + st.accentHeight * 1.5f;
+                rect(st.x, by, st.width, st.accentHeight, st.accent);
+                by += st.accentHeight;
+                const float bh = st.subHeight * 1.2f;
+                rect(st.x, by, st.width, bh, st.background);
+                text(FitText(hint, st.width - 2 * st.padX, st.hintScale, st.font, st), st.x + st.padX, mid(by, bh, st.hintScale),
+                     st.hintScale, st.font, st.hint, Align::Left);
+            }
+        } else if (!hint.empty()) {
             text(FitText(hint, st.width - 2 * st.padX, st.hintScale, st.font, st), st.x + st.padX, mid(fy, st.footerHeight, st.hintScale),
                  st.hintScale, st.font, st.hint, Align::Left);
+        }
         return out;
     }
 

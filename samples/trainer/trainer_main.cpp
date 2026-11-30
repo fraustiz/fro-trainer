@@ -163,8 +163,10 @@ struct CommandFile {
 void ScriptMain(void*) {
     using namespace shvi;
     trainer::Trainer t;
-    ui::Style style;
-    style.maxVisible = 16;
+    // The Z-ROX menu's look; SHVI_TRAINER_CLASSIC_LOOK=1 keeps the earlier one.
+    const char* classic = std::getenv("SHVI_TRAINER_CLASSIC_LOOK");
+    ui::Style style = classic && !std::strcmp(classic, "1") ? ui::Style{} : ui::BannerStyle("VI TRAINER");
+    if (classic && !std::strcmp(classic, "1")) style.maxVisible = 16;
     vi::EngineBackend backend;
 
     // The shvi folder, from this plugin's own path (<game>\shvi\plugins\trainer.asi, or /data/shvi/ on
