@@ -163,12 +163,16 @@ struct CommandFile {
 void ScriptMain(void*) {
     using namespace shvi;
     trainer::Trainer t;
-    // The Z-ROX menu's look in purple; SHVI_TRAINER_CLASSIC_LOOK=1 keeps the earlier one.
-    const char* classic = std::getenv("SHVI_TRAINER_CLASSIC_LOOK");
-    ui::Style style = classic && !std::strcmp(classic, "1")
-                          ? ui::Style{}
-                          : ui::BannerStyle("FRO TRAINER", {157, 92, 255, 255}, {96, 40, 176, 255});
-    if (classic && !std::strcmp(classic, "1")) style.maxVisible = 16;
+    // GTA VI's own settings look. SHVI_TRAINER_LOOK=zrox gives the Z-ROX banner menu in purple,
+    // =classic the first look of the trainer.
+    const char* lookEnv = std::getenv("SHVI_TRAINER_LOOK");
+    const std::string look = lookEnv ? lookEnv : "";
+    ui::Style style = ui::ViStyle();
+    if (look == "zrox") style = ui::BannerStyle("FRO TRAINER", {157, 92, 255, 255}, {96, 40, 176, 255});
+    if (look == "classic") {
+        style = ui::Style{};
+        style.maxVisible = 16;
+    }
     vi::EngineBackend backend;
 
     // The shvi folder, from this plugin's own path (<game>\shvi\plugins\trainer.asi, or /data/shvi/ on

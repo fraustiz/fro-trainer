@@ -24,10 +24,17 @@ struct DrawItem {
     int align = 0;                      // 0 left, 1 centre, 2 right
     int font = 0;                       // kFont* below; anything else draws with the regular face
     std::string text;
+    // Rect extras (AddRectEx): a second colour for a gradient (right or bottom edge), corner radius and
+    // outline thickness in screen heights (thickness > 0 draws only the outline), the top edge shifted
+    // right by `skew` screen widths (a parallelogram; corners stay square), kRect* flags.
+    std::uint32_t rgba2 = 0;
+    float radius = 0, thickness = 0, skew = 0;
+    int flags = 0;
 };
+inline constexpr int kRectGradient = 1, kRectVertical = 2;
 
 // Faces the overlay loads (from the system font folder; the built-in font when a file is missing).
-inline constexpr int kFontRegular = 0, kFontBold = 1, kFontDisplay = 2, kFontCount = 3;
+inline constexpr int kFontRegular = 0, kFontBold = 1, kFontDisplay = 2, kFontCondensed = 3, kFontCount = 4;
 using Frame = std::vector<DrawItem>;
 
 class DrawList {
@@ -35,6 +42,8 @@ public:
     DrawList();
     // Producer side (one thread).
     void AddRect(float x, float y, float w, float h, std::uint32_t rgba);
+    void AddRectEx(float x, float y, float w, float h, std::uint32_t rgba, std::uint32_t rgba2, float radius, float thickness,
+                   float skew, int flags);
     void AddText(std::string_view text, float x, float y, float scale, std::uint32_t rgba, int align, int font = kFontRegular);
     void Publish();  // back -> front, back cleared
     void Clear();    // publish an empty frame and drop pending back items

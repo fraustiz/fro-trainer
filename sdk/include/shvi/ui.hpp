@@ -50,6 +50,14 @@ struct DrawCmd {
     float scale = 0.35f;
     int font = 0;
     Align align = Align::Left;
+    // Rect extras, drawn by backends that can (the GTA VI overlay); others draw a plain rect in `color`.
+    // `gradient` fades from `color` (left, or top when `vertical`) to `color2`; `radius` rounds the
+    // corners and `thickness` > 0 draws only the outline (both in screen heights); `skew` shifts the top
+    // edge right by that many screen widths (a slanted tab).
+    Color color2{};
+    bool gradient = false, vertical = false;
+    float radius = 0, thickness = 0, skew = 0;
+    bool Plain() const { return !gradient && radius <= 0 && thickness <= 0 && skew == 0; }
 };
 using DrawList = std::vector<DrawCmd>;
 
@@ -64,18 +72,19 @@ inline void Submit(Backend& b, const DrawList& list) {
 }
 
 // Faces the GTA VI overlay draws with (UI_DRAW_TEXT's font argument): Segoe UI, Segoe UI Bold,
-// Bahnschrift. Any other value draws with the regular face.
+// Bahnschrift, Arial Narrow Bold. Any other value draws with the regular face.
 namespace font {
-inline constexpr int Regular = 0, Bold = 1, Display = 2;
+inline constexpr int Regular = 0, Bold = 1, Display = 2, Condensed = 3;
 }
 
 // Text width without a renderer: advance widths of printable ASCII for the three faces, in thousandths of
 // the face's line height (the unit the overlay sizes text by). Other bytes count as an average glyph.
 namespace detail {
-inline constexpr std::uint16_t kAdvance[3][95] = {
+inline constexpr std::uint16_t kAdvance[4][95] = {
     {206,214,295,444,405,615,602,173,227,227,314,514,163,301,163,293,405,405,405,405,405,405,405,405,405,405,163,163,514,514,514,337,718,485,431,465,527,380,367,516,534,200,268,436,354,675,562,567,421,567,450,399,394,517,467,702,443,416,429,227,285,227,514,312,202,383,442,347,443,393,235,443,425,182,182,374,182,648,425,441,442,443,261,319,255,425,360,543,345,364,340,227,180,227,514},
     {207,246,371,445,432,652,639,220,278,278,342,532,204,304,204,333,432,432,432,432,432,432,432,432,432,432,204,204,532,532,532,329,717,529,482,469,554,400,391,535,576,238,335,488,384,720,594,570,462,570,491,421,441,544,501,756,493,456,456,278,328,278,532,312,236,405,466,361,465,407,288,465,453,214,214,420,214,689,455,460,466,465,299,331,293,455,407,599,415,405,360,278,245,278,532},
     {269,271,378,624,577,687,652,178,339,339,430,528,227,479,227,378,552,333,517,529,569,544,513,503,562,513,227,227,424,459,429,432,890,647,646,619,656,598,559,646,679,275,505,642,573,779,700,646,623,657,652,616,481,655,587,847,567,503,544,294,378,294,503,436,294,532,544,498,539,536,317,539,559,251,268,529,290,856,559,545,544,539,427,519,326,556,500,773,517,483,495,360,275,360,514},
+    {199,238,339,397,397,635,516,170,238,238,278,417,199,238,199,199,397,397,397,397,397,397,397,397,397,397,238,238,417,417,417,437,697,516,516,516,516,477,437,556,516,199,397,516,437,595,516,556,477,556,516,477,437,516,477,674,477,477,437,238,199,238,417,397,238,397,437,397,437,397,238,437,437,199,199,397,199,635,437,437,437,437,278,397,238,437,397,556,397,397,357,278,200,278,417},
 };
 }  // namespace detail
 
@@ -113,7 +122,56 @@ struct Style {
     bool toggleText = false;                    // ON / OFF in words instead of a switch
     Color toggleOnSelected{19, 128, 58, 255}, toggleOffSelected{102, 102, 102, 255};
     bool dimValues = false;                     // values of unselected rows in textDim
+
+    // Vi look (ViStyle below): GTA VI's settings screen. x / width are the rows' left edge and width,
+    // y the top of the page title, headerHeight from there to the first row.
+    enum class Look { Classic, Vi } look = Look::Classic;
+    float panelWidth = 0.53f, panelFade = 0.06f;           // the full-height panel behind the menu
+    Color panel{112, 66, 118, 238}, panel2{70, 40, 80, 238};  // its top and bottom colours
+    float tabY = 0.07f, tabHeight = 0.0315f, tabPad = 0.0083f, tabGap = 0.002f, tabSkew = 0.0026f, tabScale = 0.52f;
+    Color tabFill{255, 255, 255, 22}, tabEdge{255, 255, 255, 60}, tabSelected{255, 255, 255, 255};
+    float sectionScale = 0.62f;
+    Color highlight2{255, 255, 255, 50}, highlightEdge{255, 255, 255, 110};
+    float valueInset = 0.0167f;                             // from the rows' right edge to the values'
+    float switchW = 0.0318f, switchH = 0.0278f, switchGap = 0.015f;
+    float sliderW = 0.094f, sliderH = 0.0139f, numberW = 0.043f;
+    float arrowGap = 0.019f, countGap = 0.045f;
+    float scrollGap = 0.0046f, scrollWidth = 0.0031f;
+    float counterGap = 0.045f, counterScale = 0.55f;
 };
+
+// GTA VI's own settings screen (Pause > Settings), measured on a 3840x2160 capture: a full-height purple
+// panel, the page name in narrow capitals, the sibling pages as slanted tabs, rows split by thin lines,
+// the selected row white fading to the right, pink switches and sliders, "k / n" under the list.
+inline Style ViStyle() {
+    Style s;
+    s.look = Style::Look::Vi;
+    s.x = 64.0f / 3840.0f;
+    s.y = 46.0f / 2160.0f;
+    s.width = 1848.0f / 3840.0f;
+    s.headerHeight = 385.0f / 2160.0f - s.y;
+    s.itemHeight = 135.0f / 2160.0f;
+    s.padX = 33.0f / 3840.0f;
+    s.maxVisible = 9;
+    s.titleFont = font::Condensed;
+    s.titleScale = 0.75f;
+    s.itemScale = 0.52f;
+    s.tagScale = 0.36f;
+    s.hintScale = 0.40f;
+    s.separatorHeight = 2.0f / 2160.0f;
+    s.separator = {255, 255, 255, 26};
+    s.accent = {242, 122, 168, 255};
+    s.toggleOnSelected = {196, 80, 128, 255};  // slider handle
+    s.highlight = {248, 248, 248, 255};
+    s.text = {240, 232, 242, 255};
+    s.textDim = {170, 155, 175, 255};
+    s.textSelected = {30, 24, 34, 255};
+    s.title = {245, 245, 245, 255};
+    s.sectionText = {190, 178, 196, 255};
+    s.hint = {220, 205, 225, 255};
+    s.knob = {250, 250, 250, 255};
+    return s;
+}
 
 // The Z-ROX mod menu's look (GPL-3.0-or-later, crates/zrox/menu/Menu.hx): its 1920x1080 sizes at its
 // 1.5 scale, as screen fractions, and its colours. `name` goes on the banner; `accent` replaces Z-ROX's
@@ -169,7 +227,7 @@ inline Style BannerStyle(std::string name, Color accent = {47, 212, 107, 255}, C
 
 // Width of `s` at `scale` in face `font`, in screen widths (0..1).
 inline float TextWidth(const std::string& s, float scale, int face, const Style& st) {
-    const auto& adv = detail::kAdvance[face >= 0 && face <= 2 ? face : 0];
+    const auto& adv = detail::kAdvance[face >= 0 && face <= 3 ? face : 0];
     std::uint32_t sum = 0;
     for (unsigned char ch : s) {
         if (ch >= 32 && ch <= 126) sum += adv[ch - 32];
@@ -437,7 +495,248 @@ public:
         }
     }
 
+    // Style::Look::Vi (ViStyle). Tabs are the root's submenus, shown once inside one of them.
+    DrawList LayoutVi(const Style& st) const {
+        DrawList out;
+        if (!open_) return out;
+        const Page& p = Current();
+        const auto& items = p.Items();
+        const int n = static_cast<int>(items.size());
+        const int vis = std::max(1, st.maxVisible);
+        const int top = ScrollTop(st);
+        const int shown = std::max(0, std::min(vis, n - top));
+
+        auto rect = [&](float x, float y, float w, float h, Color c) -> DrawCmd& {
+            DrawCmd d;
+            d.kind = DrawCmd::Rect;
+            d.x = x; d.y = y; d.w = w; d.h = h; d.color = c;
+            out.push_back(std::move(d));
+            return out.back();
+        };
+        auto text = [&](std::string s, float x, float y, float scale, int face, Color c, Align al) {
+            DrawCmd d;
+            d.kind = DrawCmd::Text;
+            d.text = std::move(s);
+            d.x = x; d.y = y; d.scale = scale; d.font = face; d.color = c; d.align = al;
+            out.push_back(std::move(d));
+        };
+        auto mid = [&](float y, float h, float scale) { return y + (h - scale * st.textHeight) * 0.5f; };
+        auto fade = [](Color c, float k) {
+            c.a = static_cast<std::uint8_t>(static_cast<float>(c.a) * k + 0.5f);
+            return c;
+        };
+        auto upper = [](std::string s) {
+            for (char& c : s)
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            return s;
+        };
+        auto width = [&](const std::string& s, float scale, int face) { return TextWidth(s, scale, face, st); };
+
+        // the panel: a vertical gradient, then a soft right edge
+        {
+            DrawCmd& d = rect(0.0f, 0.0f, st.panelWidth, 1.0f, st.panel);
+            d.gradient = true;
+            d.vertical = true;
+            d.color2 = st.panel2;
+        }
+        {
+            Color m{static_cast<std::uint8_t>((st.panel.r + st.panel2.r) / 2), static_cast<std::uint8_t>((st.panel.g + st.panel2.g) / 2),
+                    static_cast<std::uint8_t>((st.panel.b + st.panel2.b) / 2), static_cast<std::uint8_t>((st.panel.a + st.panel2.a) / 2)};
+            DrawCmd& d = rect(st.panelWidth, 0.0f, st.panelFade, 1.0f, m);
+            d.gradient = true;
+            d.color2 = fade(m, 0.0f);
+        }
+
+        const float x0 = st.x, w = st.width, rowR = x0 + w, vr = rowR - st.valueInset;
+        text(upper(p.Title()), x0, st.y, st.titleScale, st.titleFont, st.title, Align::Left);
+
+        // tabs: the root's submenus, the current one white
+        if (stack_.size() > 1) {
+            const Page* cur = stack_[1].page;
+            std::vector<std::pair<std::string, bool>> tabs;
+            for (const Item& it : pages_.front()->Items())
+                if (it.kind == Item::Submenu && it.page) tabs.push_back({upper(it.label), it.page == cur});
+            std::vector<float> tw;
+            int selTab = 0;
+            for (std::size_t i = 0; i < tabs.size(); ++i) {
+                tw.push_back(width(tabs[i].first, st.tabScale, font::Condensed) + 2 * st.tabPad);
+                if (tabs[i].second) selTab = static_cast<int>(i);
+            }
+            const float right = rowR + st.scrollGap + st.scrollWidth;
+            std::size_t first = 0;  // scroll the strip until the current tab fits
+            auto endOf = [&](std::size_t from, std::size_t to) {
+                float e = x0;
+                for (std::size_t i = from; i <= to && i < tw.size(); ++i) e += tw[i] + st.tabGap;
+                return e;
+            };
+            while (first < static_cast<std::size_t>(selTab) && endOf(first, static_cast<std::size_t>(selTab)) > right) ++first;
+            float tx = x0;
+            for (std::size_t i = first; i < tabs.size() && tx < right; ++i) {
+                const bool sel = tabs[i].second, cut = tx + tw[i] > right;
+                const float dw = cut ? right - tx : tw[i];
+                {
+                    DrawCmd& b = rect(tx, st.tabY, dw, st.tabHeight, sel ? st.tabSelected : st.tabFill);
+                    b.skew = st.tabSkew;
+                }
+                if (!sel) {
+                    DrawCmd& o = rect(tx, st.tabY, dw, st.tabHeight, st.tabEdge);
+                    o.skew = st.tabSkew;
+                    o.thickness = 0.0012f;
+                }
+                std::string label = cut ? FitText(tabs[i].first, dw - 2 * st.tabPad, st.tabScale, font::Condensed, st) : tabs[i].first;
+                text(label, tx + st.tabPad + st.tabSkew * 0.5f, mid(st.tabY, st.tabHeight, st.tabScale), st.tabScale, font::Condensed,
+                     sel ? st.textSelected : st.text, Align::Left);
+                tx += tw[i] + st.tabGap;
+            }
+        }
+
+        // rows
+        const float listTop = st.y + st.headerHeight, pitch = st.itemHeight;
+        const float lineW = w * 0.94f;
+        if (shown > 0) rect(x0, listTop - st.separatorHeight, lineW, st.separatorHeight, st.separator);
+        for (int row = 0; row < shown; ++row) {
+            const int idx = top + row;
+            const Item& it = items[static_cast<std::size_t>(idx)];
+            const float ry = listTop + static_cast<float>(row) * pitch;
+            // rows at a scrolled edge fade, as the game's list does
+            float k = 1.0f;
+            if ((row == 0 && top > 0) || (row == shown - 1 && top + shown < n)) k = 0.55f;
+            if (it.kind == Item::Section) {
+                text(upper(it.label), x0, mid(ry, pitch, st.sectionScale) + pitch * 0.12f, st.sectionScale, font::Condensed,
+                     fade(st.sectionText, k), Align::Left);
+                continue;
+            }
+            const bool sel = idx == Cursor();
+            if (sel) k = 1.0f;  // the selected row never fades
+            if (sel) {
+                rect(x0, ry, w * 0.5f, pitch, st.highlight);
+                {
+                    DrawCmd& g = rect(x0 + w * 0.5f, ry, w * 0.5f, pitch, st.highlight);
+                    g.gradient = true;
+                    g.color2 = st.highlight2;
+                }
+                {
+                    DrawCmd& e = rect(x0, ry, w, pitch, st.highlightEdge);
+                    e.thickness = 0.0009f;
+                }
+            } else {
+                rect(x0, ry + pitch - st.separatorHeight, lineW, st.separatorHeight, fade(st.separator, k));
+            }
+            const Color tc = fade(sel ? st.textSelected : (it.dim ? st.textDim : st.text), k);
+            const Color dimc = fade(sel ? Color{110, 100, 115, 255} : st.textDim, k);
+            const float ty = mid(ry, pitch, st.itemScale), cy = ry + pitch * 0.5f;
+
+            float right = vr;
+            switch (it.kind) {
+            case Item::Toggle: {
+                const bool on = it.flag && *it.flag;
+                const float sw = st.switchW, sh = st.switchH, sx = vr - sw, sy = cy - sh * 0.5f;
+                const float kh = sh * 0.74f, kw = kh / st.aspect, kpad = (sh - kh) * 0.5f;
+                if (on) {
+                    rect(sx, sy, sw, sh, fade(st.accent, k)).radius = sh * 0.5f;
+                } else {
+                    rect(sx, sy, sw, sh, fade(sel ? Color{0, 0, 0, 18} : Color{255, 255, 255, 38}, k)).radius = sh * 0.5f;
+                    DrawCmd& o = rect(sx, sy, sw, sh, fade(sel ? Color{60, 50, 66, 255} : Color{242, 242, 242, 220}, k));
+                    o.radius = sh * 0.5f;
+                    o.thickness = 0.0016f;
+                }
+                const float kx = on ? sx + sw - kw - kpad / st.aspect : sx + kpad / st.aspect;
+                rect(kx, sy + kpad, kw, kh, fade(st.knob, k)).radius = kh * 0.5f;
+                if (!on && sel) {
+                    DrawCmd& ko = rect(kx, sy + kpad, kw, kh, Color{60, 50, 66, 255});
+                    ko.radius = kh * 0.5f;
+                    ko.thickness = 0.0012f;
+                }
+                const std::string word = on ? "On" : "Off";
+                text(word, sx - st.switchGap, ty, st.itemScale, st.font, tc, Align::Right);
+                right = sx - st.switchGap - width(word, st.itemScale, st.font);
+                break;
+            }
+            case Item::Int:
+            case Item::Float: {
+                const bool isInt = it.kind == Item::Int;
+                const float v = isInt ? (it.ival ? static_cast<float>(*it.ival) : 0.0f) : (it.fval ? *it.fval : 0.0f);
+                const float lo = isInt ? static_cast<float>(it.imin) : it.fmin, hi = isInt ? static_cast<float>(it.imax) : it.fmax;
+                const float f = hi > lo ? std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f) : 0.0f;
+                const float bx = vr - st.numberW - st.sliderW, by = cy - st.sliderH * 0.5f;
+                rect(bx, by, st.sliderW, st.sliderH, fade(sel ? Color{0, 0, 0, 30} : Color{255, 255, 255, 60}, k));
+                if (f > 0.0f) rect(bx, by, st.sliderW * f, st.sliderH, fade(st.accent, k));
+                {
+                    DrawCmd& o = rect(bx, by, st.sliderW, st.sliderH, fade(Color{60, 35, 66, 200}, k));
+                    o.thickness = 0.0009f;
+                }
+                const float hw = 0.0018f, hh = st.sliderH * 1.45f;
+                rect(bx + st.sliderW * f - hw * 0.5f, cy - hh * 0.5f, hw, hh, fade(st.toggleOnSelected, k));
+                std::string num = ValueText(it, false);
+                text(num, vr - st.numberW * 0.25f, ty, st.itemScale, st.font, tc, Align::Right);
+                right = bx - st.padX;
+                break;
+            }
+            case Item::Choice: {
+                text(">", vr, ty, st.itemScale, st.font, tc, Align::Right);
+                text("<", vr - st.arrowGap, ty, st.itemScale, st.font, tc, Align::Right);
+                const int cnt = static_cast<int>(it.options.size());
+                const int at = it.ival && cnt ? std::clamp(*it.ival, 0, cnt - 1) : 0;
+                float cx = vr - st.countGap;
+                const std::string total = std::to_string(cnt), here = std::to_string(cnt ? at + 1 : 0);
+                text(total, cx, ty, st.itemScale, st.font, tc, Align::Right);
+                cx -= width(total, st.itemScale, st.font) + st.padX * 0.6f;
+                text("/", cx, ty, st.itemScale, st.font, dimc, Align::Right);
+                cx -= width("/", st.itemScale, st.font) + st.padX * 0.6f;
+                text(here, cx, ty, st.itemScale, st.font, tc, Align::Right);
+                cx -= width(here, st.itemScale, st.font) + st.padX * 1.4f;
+                std::string v = cnt ? it.options[static_cast<std::size_t>(at)] : std::string();
+                v = FitText(v, w * 0.32f, st.itemScale, st.font, st);
+                text(v, cx, ty, st.itemScale, st.font, tc, Align::Right);
+                right = cx - width(v, st.itemScale, st.font) - st.padX;
+                break;
+            }
+            case Item::Submenu:
+                text(">", vr, ty, st.itemScale, st.font, tc, Align::Right);
+                right = vr - width(">", st.itemScale, st.font) - st.padX;
+                break;
+            default: break;
+            }
+            if (!it.tag.empty()) {  // a small rounded badge before the value
+                const float tws = width(it.tag, st.tagScale, font::Condensed), padx = 0.004f, th = pitch * 0.42f;
+                const float bx = right - tws - 2 * padx;
+                rect(bx, cy - th * 0.5f, tws + 2 * padx, th, fade(sel ? Color{30, 24, 34, 40} : Color{255, 255, 255, 40}, k)).radius = th * 0.3f;
+                text(it.tag, bx + padx, mid(cy - th * 0.5f, th, st.tagScale), st.tagScale, font::Condensed, tc, Align::Left);
+                right = bx - st.padX * 0.6f;
+            }
+            const float labelX = x0 + st.padX;
+            text(FitText(it.label, right - labelX, st.itemScale, st.font, st), labelX, ty, st.itemScale, st.font, tc, Align::Left);
+        }
+
+        // scroll bar right of the rows
+        if (n > vis && shown > 0) {
+            const float trackH = static_cast<float>(shown) * pitch, sx = rowR + st.scrollGap;
+            rect(sx, listTop, st.scrollWidth, trackH, Color{255, 255, 255, 30}).radius = st.scrollWidth;
+            const float thumbH = std::max(trackH * static_cast<float>(vis) / static_cast<float>(n), pitch * 0.6f);
+            const float thumbY = listTop + (trackH - thumbH) * static_cast<float>(top) / static_cast<float>(std::max(1, n - vis));
+            rect(sx, thumbY, st.scrollWidth, thumbH, Color{255, 255, 255, 110}).radius = st.scrollWidth;
+        }
+
+        // "k / n" under the list, then what the selected row does
+        auto [k, total] = Position();
+        const float cyTop = listTop + static_cast<float>(vis) * pitch + st.counterGap;
+        const float cs = st.counterScale;
+        float cx = x0;
+        const std::string ks = std::to_string(k), ns = std::to_string(total);
+        text(ks, cx, cyTop, cs, font::Condensed, st.title, Align::Left);
+        cx += width(ks, cs, font::Condensed) + st.padX;
+        text("/", cx, cyTop, cs, font::Condensed, st.textDim, Align::Left);
+        cx += width("/", cs, font::Condensed) + st.padX;
+        text(ns, cx, cyTop, cs, font::Condensed, st.textDim, Align::Left);
+        cx += width(ns, cs, font::Condensed) + st.padX * 3.0f;
+        if (Cursor() >= 0 && Cursor() < n && !items[static_cast<std::size_t>(Cursor())].hint.empty())
+            text(FitText(items[static_cast<std::size_t>(Cursor())].hint, rowR - cx, st.hintScale, st.font, st), cx,
+                 cyTop + (cs - st.hintScale) * st.textHeight * 0.5f, st.hintScale, st.font, st.hint, Align::Left);
+        return out;
+    }
+
     DrawList Layout(const Style& st) const {
+        if (st.look == Style::Look::Vi) return LayoutVi(st);
         DrawList out;
         if (!open_) return out;
         const Page& p = Current();

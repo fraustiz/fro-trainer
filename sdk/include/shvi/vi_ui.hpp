@@ -24,6 +24,7 @@ namespace shvi::vi {
 namespace engine {
 inline constexpr std::uint64_t UI_DRAW_RECT = sdk::EngineHash("UI_DRAW_RECT");
 inline constexpr std::uint64_t UI_DRAW_TEXT = sdk::EngineHash("UI_DRAW_TEXT");
+inline constexpr std::uint64_t UI_DRAW_RECT_EX = sdk::EngineHash("UI_DRAW_RECT_EX");
 inline constexpr std::uint64_t UI_DISABLE_MENU_CONTROLS = sdk::EngineHash("UI_DISABLE_MENU_CONTROLS");
 }  // namespace engine
 
@@ -35,12 +36,26 @@ class EngineBackend final : public ui::Backend {
 public:
     void Draw(const ui::DrawCmd& c) override {
         if (c.kind == ui::DrawCmd::Rect) {
-            invoke<void>(engine::UI_DRAW_RECT, c.x, c.y, c.w, c.h, PackRgba(c.color));
+            if (!c.Plain() && HasRectEx()) {
+                int flags = (c.gradient ? 1 : 0) | (c.vertical ? 2 : 0);
+                invoke<void>(engine::UI_DRAW_RECT_EX, c.x, c.y, c.w, c.h, PackRgba(c.color), PackRgba(c.gradient ? c.color2 : c.color),
+                             c.radius, c.thickness, c.skew, flags);
+            } else if (c.thickness <= 0) {  // an outline has no plain equivalent
+                invoke<void>(engine::UI_DRAW_RECT, c.x, c.y, c.w, c.h, PackRgba(c.color));
+            }
             return;
         }
         int align = c.align == ui::Align::Left ? 0 : c.align == ui::Align::Center ? 1 : 2;
         invoke<void>(engine::UI_DRAW_TEXT, c.text.c_str(), c.x, c.y, c.scale, c.font, PackRgba(c.color), align);
     }
+
+private:
+    // UI_DRAW_RECT_EX came with ScriptHook VI's rounded / gradient rects; older hosts lack it.
+    bool HasRectEx() {
+        if (rectEx_ < 0) rectEx_ = native_exists(engine::UI_DRAW_RECT_EX) ? 1 : 0;
+        return rectEx_ == 1;
+    }
+    int rectEx_ = -1;
 };
 
 inline void DisableMenuControls() { invoke<void>(engine::UI_DISABLE_MENU_CONTROLS); }

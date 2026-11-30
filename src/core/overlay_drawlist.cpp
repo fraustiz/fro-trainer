@@ -13,6 +13,20 @@ void DrawList::AddRect(float x, float y, float w, float h, std::uint32_t rgba) {
     back_.push_back(std::move(it));
 }
 
+void DrawList::AddRectEx(float x, float y, float w, float h, std::uint32_t rgba, std::uint32_t rgba2, float radius,
+                         float thickness, float skew, int flags) {
+    DrawItem it;
+    it.kind = DrawItem::Kind::Rect;
+    it.x = x, it.y = y, it.w = w, it.h = h;
+    it.rgba = rgba;
+    it.rgba2 = rgba2;
+    it.radius = radius > 0 ? radius : 0;
+    it.thickness = thickness > 0 ? thickness : 0;
+    it.skew = skew;
+    it.flags = flags;
+    back_.push_back(std::move(it));
+}
+
 void DrawList::AddText(std::string_view text, float x, float y, float scale, std::uint32_t rgba, int align, int font) {
     DrawItem it;
     it.kind = DrawItem::Kind::Text;

@@ -55,6 +55,12 @@ inline void UiDrawRect(float x, float y, float w, float h, std::uint32_t rgba) {
     overlay::GlobalDrawList().AddRect(x, y, w, h, rgba);
 }
 
+// UI_DRAW_RECT_EX(x, y, w, h, rgba, rgba2, radius, thickness, skew, flags): see overlay::DrawItem.
+inline void UiDrawRectEx(float x, float y, float w, float h, std::uint32_t rgba, std::uint32_t rgba2, float radius,
+                         float thickness, float skew, std::int32_t flags) {
+    overlay::GlobalDrawList().AddRectEx(x, y, w, h, rgba, rgba2, radius, thickness, skew, flags);
+}
+
 // UI_DRAW_TEXT(utf8, x, y, scale, font, rgba, align). Null text is ignored.
 inline void UiDrawText(const char* utf8, float x, float y, float scale, std::int32_t font, std::uint32_t rgba,
                        std::int32_t align) {

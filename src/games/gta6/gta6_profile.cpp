@@ -1647,6 +1647,8 @@ private:
     void LoadNativeTable(const HostInfo& host, const pe::Module& exe) {
         // T7.1: the draw names go to the core's overlay draw list whether or not a native table loads.
         engine_.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &gta6::UiDrawRect);
+        engine_.Bind<void(float, float, float, float, std::uint32_t, std::uint32_t, float, float, float, std::int32_t)>(
+            EngineHash("UI_DRAW_RECT_EX"), &gta6::UiDrawRectEx);
         engine_.Bind<void(const char*, float, float, float, std::int32_t, std::uint32_t, std::int32_t)>(
             EngineHash("UI_DRAW_TEXT"), &gta6::UiDrawText);
         auto logUi = [] {

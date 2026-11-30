@@ -383,7 +383,7 @@ void LoadFonts(Chain& c, ImGuiIO& io) {
     char dir[MAX_PATH] = {};
     UINT n = GetWindowsDirectoryA(dir, MAX_PATH);
     std::string fonts = (n > 0 && n < MAX_PATH) ? std::string(dir) + "\\Fonts\\" : std::string("C:\\Windows\\Fonts\\");
-    static const char* const kFiles[kFontCount] = {"segoeui.ttf", "segoeuib.ttf", "bahnschrift.ttf"};
+    static const char* const kFiles[kFontCount] = {"segoeui.ttf", "segoeuib.ttf", "bahnschrift.ttf", "ARIALNB.TTF"};
     for (int i = 0; i < kFontCount; ++i) {
         std::string path = fonts + kFiles[i];
         if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
@@ -392,7 +392,8 @@ void LoadFonts(Chain& c, ImGuiIO& io) {
         c.fonts[i] = io.Fonts->AddFontFromFileTTF(path.c_str(), 0.0f, &cfg);
     }
     if (!c.fonts[kFontRegular]) c.fonts[kFontRegular] = io.Fonts->AddFontDefaultVector();
-    SHVI_LOG("overlay: fonts %s / %s / %s", c.fonts[0] ? "regular" : "-", c.fonts[1] ? "bold" : "-", c.fonts[2] ? "display" : "-");
+    SHVI_LOG("overlay: fonts %s / %s / %s / %s", c.fonts[0] ? "regular" : "-", c.fonts[1] ? "bold" : "-",
+             c.fonts[2] ? "display" : "-", c.fonts[3] ? "condensed" : "-");
 }
 
 bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
@@ -472,7 +473,22 @@ void DrawItems(const Chain& c, ImDrawList* dl, const Frame& frame, float W, floa
         ImFont* font = it.font >= 0 && it.font < kFontCount && c.fonts[it.font] ? c.fonts[it.font] : fallback;
         ImU32 col = Col(it.rgba);
         if (it.kind == DrawItem::Kind::Rect) {
-            dl->AddRectFilled(ImVec2(it.x * W, it.y * H), ImVec2((it.x + it.w) * W, (it.y + it.h) * H), col);
+            const ImVec2 a(it.x * W, it.y * H), b((it.x + it.w) * W, (it.y + it.h) * H);
+            const float r = it.radius * H, t = it.thickness * H;
+            if (it.skew != 0.0f) {  // parallelogram: the top edge shifted right
+                const float s = it.skew * W;
+                const ImVec2 p1(a.x + s, a.y), p2(b.x + s, a.y), p3(b.x, b.y), p4(a.x, b.y);
+                if (t > 0) dl->AddQuad(p1, p2, p3, p4, col, t);
+                else dl->AddQuadFilled(p1, p2, p3, p4, col);
+            } else if (t > 0) {
+                dl->AddRect(a, b, col, r, t);
+            } else if (it.flags & kRectGradient) {
+                const ImU32 col2 = Col(it.rgba2);
+                if (it.flags & kRectVertical) dl->AddRectFilledMultiColor(a, b, col, col, col2, col2);
+                else dl->AddRectFilledMultiColor(a, b, col, col2, col2, col);
+            } else {
+                dl->AddRectFilled(a, b, col, r);
+            }
             continue;
         }
         float size = it.scale * H * kTextScale;
