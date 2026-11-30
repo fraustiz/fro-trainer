@@ -3,6 +3,7 @@
 #include "../samples/trainer/trainer.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <string>
@@ -351,24 +352,74 @@ void TestVehicleCatalogPages() {
     g_results[H("VI_VEHICLE_CATALOG_MAKE")] = {reinterpret_cast<std::uint64_t>(kMake)};
     g_results[H("VI_VEHICLE_CATALOG_TYPE")] = {1};
     g_results[H("VI_CHEAT_SPAWN_VEHICLE")] = {1};
+    const std::uint64_t key = 0x1122334455667788ull;
+    const std::string favFile = (std::filesystem::temp_directory_path() / "fro_trainer_favorites_test.txt").string();
+    std::remove(favFile.c_str());
+    fx.t.SetFavoritesFile(favFile);
     const int before = fx.t.CarsVersion();
     fx.t.Refresh();
     CHECK(fx.t.CarsVersion() == before + 1);
     shvi::ui::Menu menu("FRO TRAINER");
     fx.t.BuildMenu(menu);
+    using shvi::ui::Action;
+    using shvi::ui::Item;
     const auto& kinds = menu.Root().Items()[0].page->Items();
-    CHECK(kinds.size() == 2 && kinds[0].label == "All vehicles" && kinds[1].label == "Planes" && kinds[1].tag == "1");
-    const shvi::ui::Page& all = *kinds[0].page;
+    // Favorites, All vehicles, one page per kind present, then the spawning options
+    CHECK(kinds.size() == 6 && kinds[0].label == "Favorites" && kinds[0].Badge() == "0");
+    CHECK(kinds[1].label == "All vehicles" && kinds[2].label == "Planes" && kinds[2].tag == "1");
+    CHECK(kinds[3].kind == Item::Section && kinds[4].kind == Item::Toggle && kinds[5].kind == Item::Toggle);
+    const shvi::ui::Page& favs = *kinds[0].page;
+    CHECK(favs.IsSearchable() && favs.Items().size() == 1 && favs.Items()[0].dim);  // "No favourites yet"
+    const shvi::ui::Page& all = *kinds[1].page;
     CHECK(all.IsSearchable() && all.Items().size() == 2);  // the make's heading, then the plane
     CHECK(all.Items()[0].label == "Nagasaki" && all.Items()[1].label == "Velum" && all.Items()[1].detail == "Nagasaki  -  Planes");
-    CHECK(kinds[1].page->IsSearchable() && kinds[1].page->Items()[1].detail == "Nagasaki");
+    CHECK(all.Items()[1].Badge().empty() && kinds[2].page->Items()[1].detail == "Nagasaki");
+
     menu.SetOpen(true);
-    menu.Handle(shvi::ui::Action::Select);  // Vehicles
-    menu.Handle(shvi::ui::Action::Select);  // All vehicles
+    menu.Handle(Action::Select);  // Vehicles
+    menu.Handle(Action::Down);
+    menu.Handle(Action::Select);  // All vehicles
     for (char c : std::string("velu")) menu.Type(c);
     CHECK(menu.Current().Items().size() == 2 && menu.Cursor() == 1);
-    menu.Handle(shvi::ui::Action::Select);
-    CHECK(Count("VI_CHEAT_SPAWN_VEHICLE") == 1 && Last("VI_CHEAT_SPAWN_VEHICLE")->args[0] == 0x1122334455667788ull);
+
+    // Right marks it as a favourite: badge now, Favorites page at the next frame, file written
+    menu.Handle(Action::Right);
+    CHECK(fx.t.IsFavorite(key) && menu.Current().Items()[1].Badge() == "FAV" && kinds[0].Badge() == "1");
+    fx.Frame();
+    CHECK(favs.Items().size() == 1 && favs.Items()[0].label == "Velum" && !favs.Items()[0].dim);
+    {
+        trainer::Trainer reloaded;
+        reloaded.SetFavoritesFile(favFile);
+        CHECK(reloaded.IsFavorite(key) && reloaded.FavoriteCount() == 1);
+    }
+
+    // Enter spawns it; once a vehicle of that model shows up near the player, the player gets in
+    g_results[H("GET_ENTITY_MODEL")] = {key};
+    menu.Handle(Action::Select);
+    CHECK(Count("VI_CHEAT_SPAWN_VEHICLE") == 1);
+    CHECK(Last("VI_CHEAT_SPAWN_VEHICLE")->args == (std::vector<std::uint64_t>{key, 0}));
+    fx.Frame(200);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 0);  // nothing new yet
+    g_vehicles = {kVeh};
+    fx.Frame(200);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 1 && Last("SET_PED_INTO_VEHICLE")->args[2] == kVeh.lo);
+    fx.Frame(200);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 1);  // once
+
+    // "Keep the previous vehicle" passes flag 1; with "Get in" off nobody is seated
+    fx.t.settings.keepPrevious = true;
+    fx.t.settings.getIn = false;
+    menu.Handle(Action::Select);
+    CHECK(Last("VI_CHEAT_SPAWN_VEHICLE")->args == (std::vector<std::uint64_t>{key, 1}));
+    g_vehicles = {kVeh, shvi_entity_ref{0x5555, 0x6666}};
+    fx.Frame(200);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 1);
+
+    // Right again removes it
+    menu.Handle(Action::Right);
+    fx.Frame();
+    CHECK(!fx.t.IsFavorite(key) && favs.Items().size() == 1 && favs.Items()[0].dim && kinds[0].Badge() == "0");
+    std::remove(favFile.c_str());
 }
 
 void TestSetWantedAndVitals() {

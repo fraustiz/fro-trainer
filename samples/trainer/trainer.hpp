@@ -231,6 +231,8 @@ struct Settings {
     bool showStatus = true;
     bool pinTask = false;            // run-22 experiment, autorun step settings.pintask
     bool runBlocked = false;         // run features marked blocked anyway: for tests and for retrying them in a run, not in the menu
+    bool getIn = true;               // Vehicles: seat the player in a vehicle once it has spawned
+    bool keepPrevious = false;       // Vehicles: a new cheat vehicle does not remove the last one
 };
 
 class Trainer {
@@ -311,6 +313,7 @@ public:
         ctx_.dt = lastTick_ ? (now - lastTick_) / 1000.0f : 0.0f;
         ctx_.nowMs = now;
         lastTick_ = now;
+        if (favDirty_) RefillFavorites();  // here, not in the menu callback that changed them
         if (!haveCore_) return;
         ctx_.ped = A::PLAYER_PED_ID();
         ctx_.veh = Ref{};
@@ -336,6 +339,7 @@ public:
         StepReveal();
         StepCollectionScan();
         StepRadioLog(now);
+        StepSeat(now);
     }
 
     // SHVI_RADIO_LOG=1: logs the player's radio station and whether they are in a vehicle when either
@@ -783,6 +787,7 @@ private:
     }
     // Vehicles: "All vehicles" then one page per kind that has any, each searchable and split by make.
     void BuildVehiclePages(shvi::ui::Menu& menu, shvi::ui::Page& page) {
+        favPage_ = nullptr;  // the previous menu's page is gone
         if (cars_.empty()) {
             page.Button(catalogGone_ ? "No vehicle catalog in this game build" : "Reading the game's vehicle list...", nullptr)
                 .Dim()
@@ -790,6 +795,15 @@ private:
             return;
         }
         auto count = [](std::size_t n) { return std::to_string(n); };
+        {
+            shvi::ui::Page& fav = menu.AddPage("Favorites");
+            fav.Searchable();
+            favPage_ = &fav;
+            FillFavorites(fav);
+            page.Submenu("Favorites", fav)
+                .TagFn([this] { return std::to_string(favs_.size()); })
+                .Hint("Your favourite vehicles. Right on any vehicle adds or removes it.");
+        }
         {
             shvi::ui::Page& all = menu.AddPage("All vehicles");
             all.Searchable();
@@ -809,6 +823,10 @@ private:
             page.Submenu(kind, p).Tag(count(n), kTagCount).Hint(kind == "Other" ? "Trailers and vehicles of a type the trainer does not know."
                                                                               : "By make. Type to search.");
         }
+        page.Section("Spawning");
+        page.Toggle("Get in after spawning", &settings.getIn).Hint("Puts you in the driver's seat once the vehicle appears.");
+        page.Toggle("Keep the previous vehicle", &settings.keepPrevious)
+            .Hint("A new vehicle no longer removes the last one. Too many at once can stop new ones from appearing.");
     }
     template <class Keep>
     void FillVehicles(shvi::ui::Page& page, Keep keep, bool showKind) {
@@ -827,9 +845,147 @@ private:
             if (showKind) detail = c.make.empty() ? KindName(c.type) : c.make + "  -  " + KindName(c.type);
             page.Button(c.name.empty() ? hex : c.name, [this, key] { CheatVehicle(key); })
                 .Detail(detail)
-                .Hint("Enter: spawns it next to you.  Type to search, Backspace erases.");
+                .OnSide([this, key](int) { ToggleFavorite(key); })
+                .TagFn([this, key] { return IsFavorite(key) ? std::string("FAV") : std::string(); }, true)
+                .Hint("Enter: spawns it.  Right: favourite.  Type to search, Backspace erases.");
         }
     }
+    const Car* FindCar(ModelKey key) const {
+        for (const Car& c : cars_)
+            if (c.key == key) return &c;
+        return nullptr;
+    }
+    static std::string Hex(ModelKey key) {
+        char hex[24];
+        std::snprintf(hex, sizeof(hex), "0x%016llX", static_cast<unsigned long long>(key));
+        return hex;
+    }
+
+    // Favourite vehicles: Right on a vehicle row adds or removes it; kept in shvi\trainer_favorites.txt.
+    struct Fav {
+        ModelKey key = 0;
+        std::string name;
+    };
+    void FillFavorites(shvi::ui::Page& page) {
+        if (favs_.empty()) {
+            page.Button("No favourites yet", nullptr).Dim().Hint("On a vehicle, press Right (D-pad right on a controller) to add it here.");
+            return;
+        }
+        for (const Fav& f : favs_) {
+            const Car* c = FindCar(f.key);
+            std::string name = c ? (c->name.empty() ? Hex(f.key) : c->name) : (f.name.empty() ? Hex(f.key) : f.name);
+            std::string detail = c ? (c->make.empty() ? KindName(c->type) : c->make + "  -  " + KindName(c->type)) : std::string();
+            const ModelKey key = f.key;
+            page.Button(name, [this, key] { CheatVehicle(key); })
+                .Detail(detail)
+                .OnSide([this, key](int) { ToggleFavorite(key); })
+                .TagFn([] { return std::string("FAV"); }, true)
+                .Hint("Enter: spawns it.  Right: removes it from the favourites.");
+        }
+    }
+    void RefillFavorites() {
+        favDirty_ = false;
+        if (!favPage_) return;
+        favPage_->Clear();
+        FillFavorites(*favPage_);
+        favPage_->Refilter();
+    }
+    void LoadFavorites() {
+        favs_.clear();
+        std::FILE* f = favFile_.empty() ? nullptr : std::fopen(favFile_.c_str(), "r");
+        if (!f) return;
+        char line[256];
+        while (std::fgets(line, sizeof(line), f)) {
+            unsigned long long key = 0;
+            int used = 0;
+            if (line[0] == '#' || std::sscanf(line, "%llx%n", &key, &used) != 1 || !key) continue;
+            std::string name = line + used;
+            while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
+            while (!name.empty() && (name.back() == '\n' || name.back() == '\r' || name.back() == ' ')) name.pop_back();
+            if (!IsFavorite(key)) favs_.push_back({key, name});
+        }
+        std::fclose(f);
+    }
+    void SaveFavorites() const {
+        if (favFile_.empty()) return;
+        std::FILE* f = std::fopen(favFile_.c_str(), "w");
+        if (!f) return;
+        std::fprintf(f, "# FRO Trainer favourite vehicles: 64-bit model key, then the name.\n");
+        for (const Fav& v : favs_) std::fprintf(f, "%s  %s\n", Hex(v.key).c_str(), v.name.c_str());
+        std::fclose(f);
+    }
+
+    // After a spawn with settings.getIn: the first vehicle of that model near the player that was not
+    // there before gets the player in the driver's seat (the cheat gives no handle back).
+    struct SeatWatch {
+        bool active = false;
+        ModelKey key = 0;
+        std::uint32_t since = 0, lastLook = 0;
+        std::vector<Ref> before;
+    };
+    void StartSeat(ModelKey key) {
+        seat_ = {};
+        seat_.key = key;
+        seat_.since = clock_();
+        if (!Valid(ctx_.ped) || !exists_("SET_PED_INTO_VEHICLE")) return;
+        for (Ref v : Nearby(ctx_, SHVI_ENTITY_VEHICLE, 80.0f, false))
+            if (ModelOf(v) == key) seat_.before.push_back(v);
+        seat_.active = true;
+    }
+    void StepSeat(std::uint32_t now) {
+        if (!seat_.active || now - seat_.lastLook < 100) return;
+        seat_.lastLook = now;
+        if (now - seat_.since > 5000) {
+            seat_.active = false;
+            Log("trainer: the spawned vehicle did not show up near the player; not seated");
+            return;
+        }
+        for (Ref v : Nearby(ctx_, SHVI_ENTITY_VEHICLE, 80.0f, false)) {
+            if (ModelOf(v) != seat_.key) continue;
+            bool old = false;
+            for (const Ref& b : seat_.before) old = old || Same(b, v);
+            if (old) continue;
+            A::SET_PED_INTO_VEHICLE(ctx_.ped, v, -1);
+            seat_.active = false;
+            Log("trainer: seated in the spawned vehicle");
+            return;
+        }
+    }
+    SeatWatch seat_;
+    std::vector<Fav> favs_;
+    std::string favFile_;
+    shvi::ui::Page* favPage_ = nullptr;  // in the current menu (BuildMenu sets it)
+    bool favDirty_ = false;
+
+public:
+    void SetFavoritesFile(std::string path) {
+        favFile_ = std::move(path);
+        LoadFavorites();
+    }
+    std::size_t FavoriteCount() const { return favs_.size(); }
+    bool IsFavorite(ModelKey key) const {
+        for (const Fav& f : favs_)
+            if (f.key == key) return true;
+        return false;
+    }
+    void ToggleFavorite(ModelKey key) {
+        auto it = std::find_if(favs_.begin(), favs_.end(), [key](const Fav& f) { return f.key == key; });
+        const bool removed = it != favs_.end();
+        if (removed) {
+            favs_.erase(it);
+        } else {
+            const Car* c = FindCar(key);
+            favs_.push_back({key, c ? c->name : std::string()});
+        }
+        SaveFavorites();
+        favDirty_ = true;
+        char b[96];
+        std::snprintf(b, sizeof(b), "trainer: %s 0x%016llX %s the favourites", removed ? "removed" : "added",
+                      static_cast<unsigned long long>(key), removed ? "from" : "to");
+        Log(b);
+    }
+
+private:
     std::vector<Car> cars_;
     int carsVersion_ = 0;
     bool catalogGone_ = false;
@@ -840,11 +996,13 @@ public:
 private:
     void CheatVehicle(ModelKey model) {
         if (!model) { Log("trainer: no model selected"); return; }
-        const std::uint64_t queued = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_CHEAT_SPAWN_VEHICLE"), model);
+        const std::int32_t flags = settings.keepPrevious ? 1 : 0;
+        const std::uint64_t queued = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_CHEAT_SPAWN_VEHICLE"), model, flags);
         char m[112];
         std::snprintf(m, sizeof(m), "trainer: vehicle 0x%016llX %s", static_cast<unsigned long long>(model),
                       (queued & 0xFFFFFFFF) ? "asked of the game's vehicle cheat" : "not spawned (cheat spawn unavailable)");
         Log(m);
+        if ((queued & 0xFFFFFFFF) && settings.getIn) StartSeat(model);
     }
     // The 12-cell block exactly as the game's own initializer (native.func_00D151) and its caller leave it:
     // model +0x00, -1 +0x1C, position +0x20, heading +0x30, byte +0x3A = 1, byte +0x45 = 1, -1.0f +0x54.

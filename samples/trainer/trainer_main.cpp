@@ -2,7 +2,7 @@
 //   PC: trainer.asi -> <game>\shvi\plugins\     PS5: trainer.so -> /data/shvi/plugins/
 //
 // F4 opens/closes. Numpad 8/2 or arrow keys move, 4/6 or left/right change a value, 5/Enter selects,
-// 0/Backspace goes back. With no-clip on, W/S (or numpad 9/3) move along the camera.
+// 0/Backspace goes back. On a controller: RB + D-pad left opens, D-pad moves, A selects, B goes back. With no-clip on, W/S (or numpad 9/3) move along the camera.
 //
 // All game logic is in trainer.hpp. This file is the host glue: input, the frame loop and drawing
 // through whatever the host binds behind shvi/vi_ui.hpp (the overlay draw list on the Xbox build).
@@ -36,6 +36,48 @@ void OnKey(std::uint32_t vk, int isDown, void* user) {
     if (vk == 'S' || vk == shvi::ui::vk::Numpad3) g_back = isDown ? 1 : 0;
     shvi::ui::InputQueue::OnKey(vk, isDown, user);
 }
+
+// The first connected XInput controller's buttons (0 when there is none). The DLL is loaded at run time,
+// and missing pads are looked for only every two seconds (asking a missing pad is slow).
+#if defined(_WIN32)
+struct XPad {
+    struct State {
+        unsigned long packet;
+        std::uint16_t buttons;
+        std::uint8_t lt, rt;
+        std::int16_t lx, ly, rx, ry;
+    };
+    using GetStateFn = unsigned long(__stdcall*)(unsigned long, State*);
+    GetStateFn get = nullptr;
+    bool tried = false;
+    int index = -1;
+    std::uint32_t lastScan = 0;
+    std::uint16_t Buttons(std::uint32_t now) {
+        if (!tried) {
+            tried = true;
+            for (const char* dll : {"xinput1_4.dll", "xinput9_1_0.dll"})
+                if (HMODULE m = LoadLibraryA(dll))
+                    if ((get = reinterpret_cast<GetStateFn>(GetProcAddress(m, "XInputGetState"))) != nullptr) break;
+        }
+        if (!get) return 0;
+        State s{};
+        if (index >= 0 && get(static_cast<unsigned long>(index), &s) == 0) return s.buttons;
+        index = -1;
+        if (now - lastScan < 2000) return 0;
+        lastScan = now;
+        for (int i = 0; i < 4; ++i)
+            if (get(static_cast<unsigned long>(i), &s) == 0) {
+                index = i;
+                return s.buttons;
+            }
+        return 0;
+    }
+};
+#else
+struct XPad {
+    std::uint16_t Buttons(std::uint32_t) { return 0; }  // the PS5 runtime sends the pad as keys
+};
+#endif
 
 // Unattended test: shvi\trainer_autorun.txt, one step per line: "<seconds> <feature id> [on|off|number]".
 // Seconds count from the first frame in which the player ped exists. Each step and a status line every
@@ -174,6 +216,9 @@ void ScriptMain(void*) {
         style.maxVisible = 16;
     }
     vi::EngineBackend backend;
+    XPad xpad;
+    ui::PadInput padInput;
+    std::uint32_t lastPad = 0;
 
     // The shvi folder, from this plugin's own path (<game>\shvi\plugins\trainer.asi, or /data/shvi/ on
     // PS5). Not from the process exe: under a host such as VIctory that is the host's exe, not the game's.
@@ -193,6 +238,7 @@ void ScriptMain(void*) {
         }
         t.SetModelList(models);
         t.SetModelFile(shviDir + "trainer_models.txt");
+        t.SetFavoritesFile(shviDir + "trainer_favorites.txt");
     }
 
     std::vector<AutoStep> autorun = LoadAutorun(shviDir);
@@ -275,8 +321,14 @@ void ScriptMain(void*) {
         }
         for (char ch; (ch = g_input.PopChar()) != 0;)
             if (menu->IsOpen()) menu->Type(ch);
+        // controller: RB + D-pad left opens, D-pad moves, A selects, B goes back
+        std::vector<ui::Action> padActions;
+        padInput.Update(xpad.Buttons(now), NowMs(), menu->IsOpen(), padActions);
+        if (padInput.AnyHeld()) lastPad = NowMs();
+        for (ui::Action a : padActions) menu->Handle(a);
         if (menu->IsOpen()) vi::DisableMenuControls();
-        if (menu->Searching()) vi::DisableTypingControls();
+        // while the menu is driven by keys typed into a search, or by the controller, those buttons stay off the player
+        if (menu->Searching() || (menu->IsOpen() && lastPad && NowMs() - lastPad < 3000)) vi::DisableTypingControls();
 
         if (t.settings.showStatus && !t.Status().empty()) {  // a small dark pill at the top left
             ui::DrawCmd bg, d;

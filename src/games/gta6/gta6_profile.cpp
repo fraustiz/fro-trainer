@@ -1675,7 +1675,7 @@ private:
         InstallWriteWatch(host.exeDir, exe.image.begin, exe.image.size);
         if (gta6::InstallCheatVehicle(exe.image.begin, exe.image.size))
         {
-            engine_.Bind<int(std::uint64_t)>(EngineHash("VI_CHEAT_SPAWN_VEHICLE"), &gta6::CheatSpawnVehicleQueue);
+            engine_.Bind<int(std::uint64_t, std::int32_t)>(EngineHash("VI_CHEAT_SPAWN_VEHICLE"), &gta6::CheatSpawnVehicleQueue);
             engine_.Bind<int()>(EngineHash("VI_VEHICLE_CATALOG"), &gta6::VehicleCatalog);
             engine_.Bind<std::uint64_t(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_KEY"), &gta6::VehicleCatalogKey);
             engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_NAME"), &gta6::VehicleCatalogName);

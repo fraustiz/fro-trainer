@@ -48,6 +48,14 @@ inline constexpr std::uint32_t kVehicleModelHashAtRva = 0x04AAC670;
 inline constexpr std::uint8_t kVehicleModelHashAtBytes[] = {0x56, 0x57, 0x48, 0x8b, 0x15, 0xc7, 0xd5, 0xa0, 0x05, 0x31, 0xc0, 0x39,
                                                             0x4a, 0x10, 0x76, 0x7a, 0x44, 0x8b, 0x42, 0x0c, 0x45, 0x85, 0xc0, 0x74};
 inline constexpr std::uint32_t kVehicleModelPoolRva = 0x0A4B9C40;  // = HashAt + 9 + 0x05A0D5C7
+// Inside Cheat_SpawnVehicle (0x143011D6B): `mov ecx, [rip+X]` reads the last cheat vehicle's entity id, the
+// game deletes that vehicle, then `or dword [rip+X], 1FFFFh` marks the id empty; the new vehicle's id is
+// stored there later. Doing the same `or` before the call keeps the previous vehicle in the world.
+inline constexpr std::uint32_t kCheatHandleSiteRva = 0x03011D6B;
+inline constexpr std::uint8_t kCheatHandleSiteBytes[] = {0x8b, 0x0d, 0xbf, 0x14, 0xa8, 0x03, 0xe8, 0x5a, 0xee, 0xdb, 0x01, 0x48,
+                                                         0x85, 0xc0, 0x74, 0x14, 0x48, 0x89, 0xc1, 0x31, 0xd2, 0xe8, 0x5b, 0x8a,
+                                                         0x9d, 0xfd, 0x81, 0x0d, 0xa1, 0x14, 0xa8, 0x03, 0xff, 0xff, 0x01, 0x00};
+inline constexpr std::uint32_t kCheatHandleRva = 0x06A93230;  // = site + 6 + 0x03A814BF
 // pool: storage +0x00, stride u32 +0x08, capacity u32 +0x0C, flags* +0x28 (u32 per slot), live mask u32 +0x30
 // model info: u64 key +0x60, type byte +153 (low 3 bits, 5 = vehicle), name label u32 +0x118, make +0x11C,
 // vehicle type u32 +0x1DC. The type values come from the IS_THIS_MODEL_A_* handlers (0x144A89720 to
@@ -65,6 +73,8 @@ struct CheatVehicleState {
     void (*spawn)(std::uint64_t) = nullptr;
     const char* (*textGet)(std::uint32_t, std::uint8_t) = nullptr;
     std::uintptr_t modelPool = 0;  // address of the pool pointer
+    std::uintptr_t cheatHandle = 0;  // the last cheat vehicle's entity id (u32)
+    std::atomic<int> pendingFlags{0};  // 1 = keep the previous cheat vehicle
     // 0 nothing asked, 1 asked (read at the next cheat-input job), 2 ready
     std::atomic<int> catalogState{0};
     std::vector<CatalogEntry> catalog;  // written once (state 1 -> 2), then only read
@@ -73,6 +83,15 @@ struct CheatVehicleState {
     std::atomic<int> logged{0};
 };
 inline CheatVehicleState g_cheatVehicle;
+
+inline bool SehForgetCheatVehicle(std::uintptr_t handle) {
+    __try {
+        *reinterpret_cast<volatile std::uint32_t*>(handle) |= 0x1FFFFu;  // what the game itself does after deleting it
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 inline bool SehCheatSpawn(void (*fn)(std::uint64_t), std::uint64_t model) {
     __try {
@@ -188,6 +207,8 @@ inline void CheatPadInputDetour() {
         SHVI_LOG("gta6: cheat-input job first ran on thread %lu", static_cast<unsigned long>(me));
     if (s.catalogState.load() == 1 && s.textGet && s.modelPool) BuildCatalog(s);
     if (std::uint64_t model = s.pending.exchange(0)) {
+        const int flags = s.pendingFlags.exchange(0);
+        if ((flags & 1) && s.cheatHandle && !SehForgetCheatVehicle(s.cheatHandle)) SHVI_LOG("gta6: keeping the previous cheat vehicle faulted");
         bool ok = SehCheatSpawn(s.spawn, model);
         if (s.logged.fetch_add(1) < 64)
             SHVI_LOG("gta6: cheat vehicle 0x%016llX on thread %lu: %s", static_cast<unsigned long long>(model),
@@ -196,8 +217,11 @@ inline void CheatPadInputDetour() {
     s.padOriginal();
 }
 
-inline int CheatSpawnVehicleQueue(std::uint64_t model) {
+// VI_CHEAT_SPAWN_VEHICLE(u64 model, i32 flags): flags 1 keeps the previous cheat vehicle (when this build's
+// code was recognised). 1 = queued, 0 = not available.
+inline int CheatSpawnVehicleQueue(std::uint64_t model, std::int32_t flags) {
     if (!g_cheatVehicle.padOriginal || !model) return 0;
+    g_cheatVehicle.pendingFlags.store(flags);
     g_cheatVehicle.pending.store(model);
     return 1;
 }
@@ -275,6 +299,12 @@ inline bool InstallCheatVehicle(std::uintptr_t imageBase, std::size_t imageSize)
         SHVI_LOG("gta6: vehicle catalog on (VI_VEHICLE_CATALOG)");
     } else {
         SHVI_LOG("gta6: vehicle catalog off (game code differs from build 1794606036)");
+    }
+    if (SehBytesMatch(imageBase + kCheatHandleSiteRva, kCheatHandleSiteBytes, sizeof(kCheatHandleSiteBytes))) {
+        s.cheatHandle = imageBase + kCheatHandleRva;
+        SHVI_LOG("gta6: keeping the previous cheat vehicle is possible");
+    } else {
+        SHVI_LOG("gta6: keeping the previous cheat vehicle off (game code differs from build 1794606036)");
     }
     return true;
 }

@@ -278,6 +278,10 @@ struct Item {
     std::string hint;         // shown in the footer while the item is selected
     std::string detail;       // a button's text on the right (a vehicle's make)
     bool dim = false;         // drawn greyed out (still selectable)
+    std::function<void(int)> onSide;       // a button's Left (-1) / Right (+1), e.g. mark as favourite
+    std::function<std::string()> tagFn;    // a badge worked out when drawn (overrides `tag`); empty = none
+    bool tagAccent = false;                // draw the badge in the style's accent colour
+    std::string Badge() const { return tagFn ? tagFn() : tag; }
     bool Selectable() const { return kind != Section; }
 };
 
@@ -311,6 +315,27 @@ public:
     Page& Detail(std::string text) {
         if (!items_.empty()) items_.back().detail = std::move(text);
         return *this;
+    }
+    Page& OnSide(std::function<void(int)> fn) {
+        if (!items_.empty()) items_.back().onSide = std::move(fn);
+        return *this;
+    }
+    Page& TagFn(std::function<std::string()> fn, bool accent = false) {
+        if (!items_.empty()) {
+            items_.back().tagFn = std::move(fn);
+            items_.back().tagAccent = accent;
+        }
+        return *this;
+    }
+    // Empties the page so its owner can fill it again (the search text is kept: call Refilter after).
+    // Never from a callback of one of its own items: that item is destroyed here.
+    void Clear() {
+        items_.clear();
+        all_.clear();
+        filtered_ = false;
+    }
+    void Refilter() {
+        if (searchable_ && !filter_.empty()) SetFilter(filter_);
     }
 
     // A page the user narrows by typing (Menu::Type): it then shows the rows whose label or detail
@@ -806,11 +831,13 @@ public:
                 break;
             default: break;
             }
-            if (!it.tag.empty()) {  // a small rounded badge before the value
-                const float tws = width(it.tag, st.tagScale, font::Condensed), padx = 0.004f, th = pitch * 0.42f;
+            if (const std::string badge = it.Badge(); !badge.empty()) {  // a small rounded badge before the value
+                const float tws = width(badge, st.tagScale, font::Condensed), padx = 0.004f, th = pitch * 0.42f;
                 const float bx = right - tws - 2 * padx;
-                rect(bx, cy - th * 0.5f, tws + 2 * padx, th, fade(sel ? Color{30, 24, 34, 40} : Color{255, 255, 255, 40}, k)).radius = th * 0.3f;
-                text(it.tag, bx + padx, mid(cy - th * 0.5f, th, st.tagScale), st.tagScale, font::Condensed, tc, Align::Left);
+                const Color fill = it.tagAccent ? st.accent : (sel ? Color{30, 24, 34, 40} : Color{255, 255, 255, 40});
+                rect(bx, cy - th * 0.5f, tws + 2 * padx, th, fade(fill, k)).radius = th * 0.3f;
+                text(badge, bx + padx, mid(cy - th * 0.5f, th, st.tagScale), st.tagScale, font::Condensed,
+                     it.tagAccent ? fade(Color{255, 255, 255, 255}, k) : tc, Align::Left);
                 right = bx - st.padX * 0.6f;
             }
             const float labelX = x0 + st.padX;
@@ -971,12 +998,12 @@ public:
                     right -= vw + st.padX;
                 }
             }
-            if (!it.tag.empty()) {
-                const float tw = TextWidth(it.tag, st.tagScale, st.boldFont, st), padx = 0.0035f;
+            if (const std::string badge = it.Badge(); !badge.empty()) {
+                const float tw = TextWidth(badge, st.tagScale, st.boldFont, st), padx = 0.0035f;
                 const float th = st.itemHeight * 0.56f, tyy = ry + (st.itemHeight - th) * 0.5f;
                 const float bx = right - tw - 2 * padx;
-                rect(bx, tyy, tw + 2 * padx, th, it.tagColor);
-                text(it.tag, bx + padx, mid(tyy, th, st.tagScale), st.tagScale, st.boldFont, st.textSelected, Align::Left);
+                rect(bx, tyy, tw + 2 * padx, th, it.tagAccent ? st.accent : it.tagColor);
+                text(badge, bx + padx, mid(tyy, th, st.tagScale), st.tagScale, st.boldFont, st.textSelected, Align::Left);
                 right = bx - st.padX * 0.6f;
             }
             const float labelX = st.x + st.padX + (sel ? 0.002f : 0.0f);
@@ -1071,6 +1098,9 @@ private:
                 Changed(it);
             }
             break;
+        case Item::Button:
+            if (it.onSide) it.onSide(dir);
+            break;
         default: break;
         }
     }
@@ -1119,6 +1149,57 @@ struct KeyMap {
 };
 
 // Thread-safe: OnKey runs on the game window's thread, Pop on the script fiber.
+// Controller buttons (XInput's bit layout) to menu actions. RB + D-pad left opens and closes the menu;
+// while it is open the D-pad moves (held, it repeats), A selects and B goes back.
+namespace pad {
+inline constexpr std::uint16_t Up = 0x0001, Down = 0x0002, Left = 0x0004, Right = 0x0008, LB = 0x0100, RB = 0x0200,
+                               A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
+}
+class PadInput {
+public:
+    static constexpr std::uint32_t kDelayMs = 350, kRepeatMs = 90;
+    // One poll: the buttons held now. Appends what they mean to `out`.
+    void Update(std::uint16_t buttons, std::uint32_t nowMs, bool menuOpen, std::vector<Action>& out) {
+        const std::uint16_t pressed = static_cast<std::uint16_t>(buttons & ~prev_);
+        prev_ = buttons;
+        const std::uint16_t dirs = static_cast<std::uint16_t>(buttons & (pad::Up | pad::Down | pad::Left | pad::Right));
+        if ((buttons & pad::RB) && (pressed & pad::Left)) {
+            out.push_back(Action::Open);
+            held_ = dirs;  // the D-pad still down after the combo does nothing until released
+            next_ = UINT32_MAX;
+            return;
+        }
+        if (!menuOpen || (buttons & pad::RB)) {
+            held_ = dirs;
+            next_ = UINT32_MAX;
+            return;
+        }
+        if (pressed & pad::A) out.push_back(Action::Select);
+        if (pressed & pad::B) out.push_back(Action::Back);
+        if (dirs != held_) {
+            held_ = dirs;
+            if (dirs) {
+                out.push_back(Dir(dirs));
+                next_ = nowMs + kDelayMs;
+            }
+        } else if (dirs && nowMs >= next_) {
+            out.push_back(Dir(dirs));
+            next_ = nowMs + kRepeatMs;
+        }
+    }
+    bool AnyHeld() const { return prev_ != 0; }
+
+private:
+    static Action Dir(std::uint16_t d) {
+        if (d & pad::Up) return Action::Up;
+        if (d & pad::Down) return Action::Down;
+        if (d & pad::Left) return Action::Left;
+        return Action::Right;
+    }
+    std::uint16_t prev_ = 0, held_ = 0;
+    std::uint32_t next_ = UINT32_MAX;
+};
+
 class InputQueue {
 public:
     explicit InputQueue(KeyMap map = {}) : map_(std::move(map)) {}

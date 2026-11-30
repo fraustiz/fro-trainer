@@ -585,6 +585,66 @@ TEST(ui_search_page_filters_by_typed_words) {
     CHECK(ValueText(cars.Items()[1]) == "Bravado");  // a button shows its detail on the right
 }
 
+TEST(ui_pad_opens_with_rb_left_and_repeats_held_dpad) {
+    using namespace shvi::ui;
+    PadInput p;
+    std::vector<Action> out;
+    p.Update(pad::Left, 0, false, out);  // D-pad alone does nothing while closed
+    p.Update(0, 10, false, out);
+    CHECK(out.empty());
+    p.Update(pad::RB, 20, false, out);
+    p.Update(pad::RB | pad::Left, 30, false, out);
+    CHECK(out == std::vector<Action>{Action::Open});
+    out.clear();
+    p.Update(pad::Left, 40, true, out);  // still holding left after the combo: nothing
+    p.Update(0, 50, true, out);
+    CHECK(out.empty());
+    p.Update(pad::Down, 100, true, out);  // press: one step at once
+    p.Update(pad::Down, 100 + PadInput::kDelayMs - 1, true, out);
+    CHECK(out == std::vector<Action>{Action::Down});
+    p.Update(pad::Down, 100 + PadInput::kDelayMs, true, out);  // held: repeats
+    p.Update(pad::Down, 100 + PadInput::kDelayMs + PadInput::kRepeatMs, true, out);
+    CHECK(out.size() == 3 && out[2] == Action::Down);
+    out.clear();
+    p.Update(pad::A, 1000, true, out);
+    p.Update(pad::A, 1100, true, out);  // held A selects once
+    p.Update(pad::B, 1200, true, out);
+    p.Update(pad::Right, 1300, true, out);
+    CHECK((out == std::vector<Action>{Action::Select, Action::Back, Action::Right}));
+}
+
+TEST(ui_button_side_action_and_live_badge) {
+    using namespace shvi::ui;
+    bool fav = false;
+    int sides = 0;
+    Menu m("TRAINER");
+    Page& cars = m.AddPage("Cars");
+    cars.Searchable();
+    m.Root().Submenu("Cars", cars);
+    cars.Button("Banshee", nullptr).OnSide([&](int d) { fav = !fav; sides += d; }).TagFn([&] { return fav ? std::string("FAV") : std::string(); }, true);
+    cars.Button("Buffalo", nullptr);
+    m.SetOpen(true);
+    m.Handle(Action::Select);
+    CHECK(cars.Items()[0].Badge().empty());
+    m.Handle(Action::Right);
+    CHECK(fav && sides == 1 && cars.Items()[0].Badge() == "FAV");
+    m.Handle(Action::Left);
+    CHECK(!fav && sides == 0);
+    bool drawn = false;
+    fav = true;
+    for (auto& d : m.Layout(ViStyle())) drawn = drawn || d.text == "FAV";
+    CHECK(drawn);
+    // Clear + refill keeps the typed filter
+    m.Type('b');
+    m.Type('u');
+    CHECK(cars.Items().size() == 1 && cars.Items()[0].label == "Buffalo");
+    cars.Clear();
+    cars.Button("Bullet", nullptr);
+    cars.Button("Asea", nullptr);
+    cars.Refilter();
+    CHECK(cars.Filter() == "bu" && cars.Items().size() == 1 && cars.Items()[0].label == "Bullet");
+}
+
 TEST(ui_input_queue_keeps_typed_characters) {
     using namespace shvi::ui;
     InputQueue q;
