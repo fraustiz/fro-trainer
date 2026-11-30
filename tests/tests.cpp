@@ -621,19 +621,28 @@ TEST(ui_button_side_action_and_live_badge) {
     Page& cars = m.AddPage("Cars");
     cars.Searchable();
     m.Root().Submenu("Cars", cars);
-    cars.Button("Banshee", nullptr).OnSide([&](int d) { fav = !fav; sides += d; }).TagFn([&] { return fav ? std::string("FAV") : std::string(); }, true);
+    const std::string heart = "\xE2\x99\xA5";
+    cars.Button("Banshee", nullptr).OnSide([&](int d) { fav = !fav; sides += d; }).TagFn([&] { return fav ? heart : std::string(); }, true);
     cars.Button("Buffalo", nullptr);
     m.SetOpen(true);
     m.Handle(Action::Select);
     CHECK(cars.Items()[0].Badge().empty());
     m.Handle(Action::Right);
-    CHECK(fav && sides == 1 && cars.Items()[0].Badge() == "FAV");
+    CHECK(fav && sides == 1 && cars.Items()[0].Badge() == heart);
     m.Handle(Action::Left);
     CHECK(!fav && sides == 0);
     bool drawn = false;
     fav = true;
-    for (auto& d : m.Layout(ViStyle())) drawn = drawn || d.text == "FAV";
-    CHECK(drawn);
+    // drawn as a heart in the accent colour, with no pill behind it: as many rects as without the heart
+    const Style vi = ViStyle();
+    std::size_t rectsWith = 0, rectsWithout = 0;
+    for (auto& d : m.Layout(vi)) {
+        if (d.text == heart) drawn = d.color.r == vi.accent.r && d.color.g == vi.accent.g && d.color.b == vi.accent.b;
+        rectsWith += d.kind == DrawCmd::Rect ? 1 : 0;
+    }
+    fav = false;
+    for (auto& d : m.Layout(vi)) rectsWithout += d.kind == DrawCmd::Rect ? 1 : 0;
+    CHECK(drawn && rectsWith == rectsWithout);
     // Clear + refill keeps the typed filter
     m.Type('b');
     m.Type('u');

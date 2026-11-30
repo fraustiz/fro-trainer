@@ -167,6 +167,18 @@ void TestExperimentalGate() {
     fx.t.settings.allowExperimental = true;
     CHECK(fx.t.Activate(*refill) && Count("_REFILL_AMMO_IN_CURRENT_PED_WEAPON") == 1);
     CHECK(fx.t.Label(*refill).rfind("[exp] ", 0) == 0);
+    // FRO Trainer: on by default, and no switch for it in Settings
+    trainer::Trainer fresh;
+    CHECK(fresh.settings.allowExperimental);
+    shvi::ui::Menu menu("FRO TRAINER");
+    fx.t.BuildMenu(menu);
+    const shvi::ui::Page* settings = nullptr;
+    for (const auto& it : menu.Root().Items())
+        if (it.label == "Settings") settings = it.page;
+    CHECK(settings != nullptr);
+    bool hasSwitch = false;
+    for (const auto& it : settings->Items()) hasSwitch = hasSwitch || it.label.find("xperimental") != std::string::npos;
+    CHECK(!hasSwitch);
 }
 
 void TestGodModeCellsAndReapply() {
@@ -384,7 +396,7 @@ void TestVehicleCatalogPages() {
 
     // Right marks it as a favourite: badge now, Favorites page at the next frame, file written
     menu.Handle(Action::Right);
-    CHECK(fx.t.IsFavorite(key) && menu.Current().Items()[1].Badge() == "FAV" && kinds[0].Badge() == "1");
+    CHECK(fx.t.IsFavorite(key) && menu.Current().Items()[1].Badge() == "\xE2\x99\xA5" && kinds[0].Badge() == "1");
     fx.Frame();
     CHECK(favs.Items().size() == 1 && favs.Items()[0].label == "Velum" && !favs.Items()[0].dim);
     {

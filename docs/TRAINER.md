@@ -30,9 +30,9 @@ Each feature lists the natives it calls. Nothing is called on trust:
    `nativedb/db/<build>/native_table_full.json` installed, all 181 are bound (seen in game).
 2. **Trusted?** The weakest name confidence among its natives decides. A feature is *experimental* when
    that is `guide`, `inferred-medium` or `guide-order-conflict`, or when the code marks an argument as a
-   guess (`guess = true`). Experimental features carry a `LOCKED` badge until "Allow experimental
-   features" is switched on in Settings, then an `EXP` badge. A feature blocked for a known fault
-   shows `BLOCKED`.
+   guess (`guess = true`). Experimental features run like the others and carry an `EXP` badge (FRO Trainer
+   removed the "Allow experimental features" switch; the autorun step `settings.experimental off` still
+   locks them, with a `LOCKED` badge). A feature blocked for a known fault shows `BLOCKED`.
 3. **Held.** A toggle is re-applied every frame (`Hold::Frame`) or every `reapplyMs` (`Hold::Interval`,
    default 750 ms), because game scripts set the same state. Switching it off applies the off value once.
 

@@ -280,7 +280,7 @@ struct Item {
     bool dim = false;         // drawn greyed out (still selectable)
     std::function<void(int)> onSide;       // a button's Left (-1) / Right (+1), e.g. mark as favourite
     std::function<std::string()> tagFn;    // a badge worked out when drawn (overrides `tag`); empty = none
-    bool tagAccent = false;                // draw the badge in the style's accent colour
+    bool tagIcon = false;                  // the badge is a symbol (a heart) in the accent colour, without a pill
     std::string Badge() const { return tagFn ? tagFn() : tag; }
     bool Selectable() const { return kind != Section; }
 };
@@ -320,10 +320,10 @@ public:
         if (!items_.empty()) items_.back().onSide = std::move(fn);
         return *this;
     }
-    Page& TagFn(std::function<std::string()> fn, bool accent = false) {
+    Page& TagFn(std::function<std::string()> fn, bool icon = false) {
         if (!items_.empty()) {
             items_.back().tagFn = std::move(fn);
-            items_.back().tagAccent = accent;
+            items_.back().tagIcon = icon;
         }
         return *this;
     }
@@ -831,13 +831,15 @@ public:
                 break;
             default: break;
             }
-            if (const std::string badge = it.Badge(); !badge.empty()) {  // a small rounded badge before the value
+            if (const std::string badge = it.Badge(); !badge.empty() && it.tagIcon) {  // a symbol, no pill
+                const float tws = width(badge, st.itemScale, font::Condensed);
+                text(badge, right - tws, ty, st.itemScale, font::Condensed, fade(st.accent, k), Align::Left);
+                right -= tws + st.padX * 0.6f;
+            } else if (!badge.empty()) {  // a small rounded badge before the value
                 const float tws = width(badge, st.tagScale, font::Condensed), padx = 0.004f, th = pitch * 0.42f;
                 const float bx = right - tws - 2 * padx;
-                const Color fill = it.tagAccent ? st.accent : (sel ? Color{30, 24, 34, 40} : Color{255, 255, 255, 40});
-                rect(bx, cy - th * 0.5f, tws + 2 * padx, th, fade(fill, k)).radius = th * 0.3f;
-                text(badge, bx + padx, mid(cy - th * 0.5f, th, st.tagScale), st.tagScale, font::Condensed,
-                     it.tagAccent ? fade(Color{255, 255, 255, 255}, k) : tc, Align::Left);
+                rect(bx, cy - th * 0.5f, tws + 2 * padx, th, fade(sel ? Color{30, 24, 34, 40} : Color{255, 255, 255, 40}, k)).radius = th * 0.3f;
+                text(badge, bx + padx, mid(cy - th * 0.5f, th, st.tagScale), st.tagScale, font::Condensed, tc, Align::Left);
                 right = bx - st.padX * 0.6f;
             }
             const float labelX = x0 + st.padX;
@@ -998,11 +1000,15 @@ public:
                     right -= vw + st.padX;
                 }
             }
-            if (const std::string badge = it.Badge(); !badge.empty()) {
+            if (const std::string badge = it.Badge(); !badge.empty() && it.tagIcon) {  // a symbol, no pill
+                const float tw = TextWidth(badge, st.itemScale, st.boldFont, st);
+                text(badge, right - tw, ty, st.itemScale, st.boldFont, sel ? st.textSelected : st.accent, Align::Left);
+                right -= tw + st.padX * 0.6f;
+            } else if (!badge.empty()) {
                 const float tw = TextWidth(badge, st.tagScale, st.boldFont, st), padx = 0.0035f;
                 const float th = st.itemHeight * 0.56f, tyy = ry + (st.itemHeight - th) * 0.5f;
                 const float bx = right - tw - 2 * padx;
-                rect(bx, tyy, tw + 2 * padx, th, it.tagAccent ? st.accent : it.tagColor);
+                rect(bx, tyy, tw + 2 * padx, th, it.tagColor);
                 text(badge, bx + padx, mid(tyy, th, st.tagScale), st.tagScale, st.boldFont, st.textSelected, Align::Left);
                 right = bx - st.padX * 0.6f;
             }

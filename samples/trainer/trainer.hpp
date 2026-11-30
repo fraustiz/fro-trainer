@@ -226,7 +226,8 @@ struct Feature {
 };
 
 struct Settings {
-    bool allowExperimental = false;  // run features whose natives are not corroborated
+    bool allowExperimental = true;   // run features whose natives are not corroborated (EXP badge); off only
+                                     // through the autorun step "settings.experimental off"
     int reapplyMs = 750;             // Hold::Interval period
     bool showStatus = true;
     bool pinTask = false;            // run-22 experiment, autorun step settings.pintask
@@ -493,7 +494,7 @@ public:
     std::string Hint(const Feature& f) const {
         if (f.blocked && !settings.runBlocked) return std::string("Blocked: ") + f.blocked;
         if (!f.available) return f.missing.empty() ? "Not available in this build" : "Needs " + f.missing;
-        if (f.experimental && !settings.allowExperimental) return "Experimental: allow it in Settings";
+        if (f.experimental && !settings.allowExperimental) return "Experimental: switched off for this run";
         if (f.experimental) return std::string("Experimental: ") + (f.guess ? "an argument is assumed" : "native names are unconfirmed");
         return {};
     }
@@ -528,7 +529,7 @@ public:
             std::snprintf(count, sizeof(count), "%d/%d", usable, total);
             menu.Root().Submenu(kTitles[c], *pages[c]).Tag(count, kTagCount).Hint(kHints[c]);
         }
-        menu.Root().Submenu("Settings", set).Hint("Experimental features, re-apply interval, status line");
+        menu.Root().Submenu("Settings", set).Hint("Re-apply interval, status line");
         for (int c = 0; c < static_cast<int>(Category::Count); ++c)
         for (const auto& entry : Ordered(static_cast<Category>(c))) {
             Page& p = *pages[c];
@@ -546,9 +547,7 @@ public:
             if (!tag.empty()) p.Tag(tag, TagColor(f));
             p.Hint(Hint(f)).Dim(!Usable(f));
         }
-        set.Toggle("Allow experimental features", &settings.allowExperimental)
-            .Hint("Runs features whose natives or arguments are not confirmed yet")
-            .Int("Re-apply interval (ms)", &settings.reapplyMs, 100, 5000, 50)
+        set.Int("Re-apply interval (ms)", &settings.reapplyMs, 100, 5000, 50)
             .Hint("How often held toggles are applied again")
             .Toggle("Status line", &settings.showStatus)
             .Hint("Position, heading and speed at the top left")
@@ -846,7 +845,7 @@ private:
             page.Button(c.name.empty() ? hex : c.name, [this, key] { CheatVehicle(key); })
                 .Detail(detail)
                 .OnSide([this, key](int) { ToggleFavorite(key); })
-                .TagFn([this, key] { return IsFavorite(key) ? std::string("FAV") : std::string(); }, true)
+                .TagFn([this, key] { return IsFavorite(key) ? std::string(kHeart) : std::string(); }, true)
                 .Hint("Enter: spawns it.  Right: favourite.  Type to search, Backspace erases.");
         }
     }
@@ -862,6 +861,8 @@ private:
     }
 
     // Favourite vehicles: Right on a vehicle row adds or removes it; kept in shvi\trainer_favorites.txt.
+    // A pink heart marks a favourite (U+2665: Segoe UI and Arial Narrow, the menu's faces, have it).
+    static constexpr const char* kHeart = "\xE2\x99\xA5";
     struct Fav {
         ModelKey key = 0;
         std::string name;
@@ -879,7 +880,7 @@ private:
             page.Button(name, [this, key] { CheatVehicle(key); })
                 .Detail(detail)
                 .OnSide([this, key](int) { ToggleFavorite(key); })
-                .TagFn([] { return std::string("FAV"); }, true)
+                .TagFn([] { return std::string(kHeart); }, true)
                 .Hint("Enter: spawns it.  Right: removes it from the favourites.");
         }
     }
