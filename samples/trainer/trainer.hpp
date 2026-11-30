@@ -659,10 +659,26 @@ private:
         return refs;
     }
 
-    static void MoveTo(const Ctx& c, const Vec3& p) {
+    // Every teleport of the player (or the vehicle they drive) ends here. A destination that is not a place on
+    // the map (NaN, infinite, or beyond the menu's own X/Y/Z limits) is refused: the game crashed at 16:51 on
+    // 30/11 in several of its world threads at once (read at 0x156) right after a teleport. Each move is logged.
+    static bool OnMap(const Vec3& p) {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) && std::fabs(p.x) <= 20000.0f &&
+               std::fabs(p.y) <= 20000.0f && p.z >= -500.0f && p.z <= 5000.0f;
+    }
+    static bool MoveTo(const Ctx& c, const Vec3& p) {
+        char b[160];
+        if (!OnMap(p)) {
+            std::snprintf(b, sizeof(b), "trainer: teleport refused, not a place on the map (%g, %g, %g)", p.x, p.y, p.z);
+            Log(b);
+            return false;
+        }
         // SET_ENTITY_COORDS(entity, pos, 4 flags, float): layout verified; the script-typical call passes
         // the flags false and -1.0f.
         A::SET_ENTITY_COORDS(c.Target(), p, false, false, false, false, -1.0f);
+        std::snprintf(b, sizeof(b), "trainer: teleport to (%.1f, %.1f, %.1f)%s", p.x, p.y, p.z, c.inVehicle ? " with the vehicle" : "");
+        Log(b);
+        return true;
     }
 
     // The amount field of Jason's cash record, or null. Checked: the hash before the vtable, a vtable in the
@@ -1377,7 +1393,7 @@ private:
                    if (!Valid(o) || (o.lo == c.ped.lo && o.hi == c.ped.hi)) { Log("trainer: no second character ped"); return; }
                    Vec3 q = A::GET_ENTITY_COORDS(o, false);
                    if (q.z > 2000.0f) { Log("trainer: the second character is parked off-world; bring it here instead"); return; }
-                   A::SET_ENTITY_COORDS(c.Target(), Vec3{q.x + 1.0f, q.y, q.z}, false, false, false, false, -1.0f);
+                   MoveTo(c, V(q.x + 1.0f, q.y, q.z));
                });
         Action(C::Player, "player.heal", "Heal", {"SET_ENTITY_HEALTH", "GET_ENTITY_MAX_HEALTH"}, [none](Ctx& c, Feature&) {
             A::SET_ENTITY_HEALTH(c.ped, A::GET_ENTITY_MAX_HEALTH(c.ped, false), none, false, false);
@@ -1903,8 +1919,11 @@ private:
         Action(C::Teleport, "tp.waypoint", "To map waypoint", {"IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "SET_ENTITY_COORDS", "GET_ENTITY_COORDS"},
                [](Ctx& c, Feature&) {
                    if (!A::IS_WAYPOINT_ACTIVE()) { Log("trainer: no waypoint set"); return; }
-                   Vec3 w = A::_GET_WAYPOINT_COORDS();
+                   Vec3 w = A::_GET_WAYPOINT_COORDS();  // a guide name: what it returns is logged
                    Vec3 me = A::GET_ENTITY_COORDS(c.Target(), true);
+                   char b[128];
+                   std::snprintf(b, sizeof(b), "trainer: waypoint read as (%g, %g, %g)", w.x, w.y, w.z);
+                   Log(b);
                    MoveTo(c, V(w.x, w.y, w.z != 0.0f ? w.z : me.z));
                });
         Action(C::Teleport, "tp.clearwaypoint", "Remove map waypoint", {"SET_WAYPOINT_OFF"}, [](Ctx&, Feature&) { A::SET_WAYPOINT_OFF(); });

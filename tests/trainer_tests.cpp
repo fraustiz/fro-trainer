@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -277,6 +278,19 @@ void TestWaypoint() {
     fx.t.Activate("tp.waypoint");
     const Call* c = Last("SET_ENTITY_COORDS");
     CHECK(c && c->args[2] == PackXY(100.0f, -200.0f) && c->args[3] == F(44.0f));  // keeps the height when the blip has none
+    CHECK(!g_log.empty() && g_log.back() == "trainer: teleport to (100.0, -200.0, 44.0)");
+    // a waypoint read as nonsense (NaN, or far off the map) moves nobody
+    const int moves = Count("SET_ENTITY_COORDS");
+    g_results[H("_GET_WAYPOINT_COORDS")] = {PackXY(std::nanf(""), 5.0f), F(0.0f)};
+    fx.t.Activate("tp.waypoint");
+    g_results[H("_GET_WAYPOINT_COORDS")] = {PackXY(3.0e9f, 5.0f), F(0.0f)};
+    fx.t.Activate("tp.waypoint");
+    CHECK(Count("SET_ENTITY_COORDS") == moves);
+    CHECK(g_log.back().rfind("trainer: teleport refused", 0) == 0);
+    // the same check for typed coordinates
+    fx.t.Find("tp.z")->f = std::numeric_limits<float>::infinity();
+    fx.t.Activate("tp.go");
+    CHECK(Count("SET_ENTITY_COORDS") == moves);
 }
 
 void TestTimeAndWeather() {
