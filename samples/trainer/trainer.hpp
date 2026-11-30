@@ -509,12 +509,11 @@ public:
                                              "Camera, screen effects, radio, logging"};
         Page* pages[static_cast<int>(Category::Count)] = {};
         for (int c = 0; c < static_cast<int>(Category::Count); ++c) pages[c] = &menu.AddPage(CategoryName(static_cast<Category>(c)));
-        // Vehicles first: the game's own catalog, by make, searchable by typing.
+        // Vehicles first: the game's own catalog, by kind then make, each list searchable by typing.
         {
             Page& cars = menu.AddPage("Vehicles");
-            cars.Searchable();
-            menu.Root().Submenu("Vehicles", cars).Hint("Every vehicle of the game, by make. Type to search.");
-            BuildVehiclePage(cars);
+            menu.Root().Submenu("Vehicles", cars).Hint("Every vehicle of the game: cars, bikes, boats, aircraft...");
+            BuildVehiclePages(menu, cars);
         }
         Page& set = menu.AddPage("SETTINGS");
         for (int c = 0; c < static_cast<int>(Category::Count); ++c) {
@@ -733,7 +732,23 @@ private:
     struct Car {
         ModelKey key = 0;
         std::string name, make;
+        int type = -1;
     };
+    // The game's vehicle types (VI_VEHICLE_CATALOG_TYPE), grouped as the menu shows them.
+    struct VehicleKind {
+        const char* name;
+        std::vector<int> types;
+    };
+    static const std::vector<VehicleKind>& Kinds() {
+        static const std::vector<VehicleKind> k = {{"Cars", {0}},       {"Motorbikes", {7}}, {"Bicycles", {8}},     {"Quad bikes", {2}},
+                                            {"Helicopters", {5}}, {"Planes", {1}},     {"Boats", {9, 10, 11}}, {"Trains", {12, 13}}};
+        return k;
+    }
+    static const char* KindName(int type) {
+        for (const VehicleKind& k : Kinds())
+            if (std::find(k.types.begin(), k.types.end(), type) != k.types.end()) return k.name;
+        return "Other";
+    }
     // The game's vehicle catalog through ScriptHook (VI_VEHICLE_CATALOG): asked once, read on the game's
     // cheat-input job, kept for the session. carsVersion_ changes when it arrives so the menu is rebuilt.
     void PollCatalog() {
@@ -749,13 +764,16 @@ private:
         if (n <= 0) return;  // being read; asked again at the next refresh
         static const std::uint64_t kKey = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_KEY"),
                                    kName = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_NAME"),
-                                   kMake = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_MAKE");
+                                   kMake = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_MAKE"),
+                                   kType = shvi::sdk::EngineHash("VI_VEHICLE_CATALOG_TYPE");
+        const bool haveType = shvi::native_exists(kType);
         auto str = [](std::uint64_t p) { return p ? std::string(reinterpret_cast<const char*>(p)) : std::string(); };
         for (int i = 0; i < n; ++i) {
             Car c;
             c.key = shvi::invoke<std::uint64_t>(kKey, i);
             c.name = str(shvi::invoke<std::uint64_t>(kName, i));
             c.make = str(shvi::invoke<std::uint64_t>(kMake, i));
+            if (haveType) c.type = static_cast<int>(static_cast<std::int32_t>(shvi::invoke<std::uint64_t>(kType, i)));
             if (c.key) cars_.push_back(std::move(c));
         }
         ++carsVersion_;
@@ -763,15 +781,40 @@ private:
         std::snprintf(b, sizeof(b), "trainer: %zu vehicles in the catalog", cars_.size());
         Log(b);
     }
-    void BuildVehiclePage(shvi::ui::Page& page) {
+    // Vehicles: "All vehicles" then one page per kind that has any, each searchable and split by make.
+    void BuildVehiclePages(shvi::ui::Menu& menu, shvi::ui::Page& page) {
         if (cars_.empty()) {
             page.Button(catalogGone_ ? "No vehicle catalog in this game build" : "Reading the game's vehicle list...", nullptr)
                 .Dim()
                 .Hint(catalogGone_ ? "Spawn > Model still spawns the listed models." : "It appears once the game has loaded.");
             return;
         }
+        auto count = [](std::size_t n) { return std::to_string(n); };
+        {
+            shvi::ui::Page& all = menu.AddPage("All vehicles");
+            all.Searchable();
+            FillVehicles(all, [](const Car&) { return true; }, true);
+            page.Submenu("All vehicles", all).Tag(count(cars_.size()), kTagCount).Hint("Every vehicle, by make. Type to search.");
+        }
+        std::vector<std::string> kinds;
+        for (const VehicleKind& k : Kinds()) kinds.push_back(k.name);
+        kinds.push_back("Other");
+        for (const std::string& kind : kinds) {
+            std::size_t n = 0;
+            for (const Car& c : cars_) n += kind == KindName(c.type) ? 1 : 0;
+            if (!n) continue;
+            shvi::ui::Page& p = menu.AddPage(kind);
+            p.Searchable();
+            FillVehicles(p, [kind](const Car& c) { return kind == KindName(c.type); }, false);
+            page.Submenu(kind, p).Tag(count(n), kTagCount).Hint(kind == "Other" ? "Trailers and vehicles of a type the trainer does not know."
+                                                                              : "By make. Type to search.");
+        }
+    }
+    template <class Keep>
+    void FillVehicles(shvi::ui::Page& page, Keep keep, bool showKind) {
         std::string section = "\x01";
         for (const Car& c : cars_) {
+            if (!keep(c)) continue;
             const std::string heading = c.name.empty() ? "Unnamed models" : c.make.empty() ? "Other" : c.make;
             if (heading != section) {
                 page.Section(heading);
@@ -780,8 +823,10 @@ private:
             char hex[24];
             std::snprintf(hex, sizeof(hex), "0x%016llX", static_cast<unsigned long long>(c.key));
             const ModelKey key = c.key;
+            std::string detail = c.make;
+            if (showKind) detail = c.make.empty() ? KindName(c.type) : c.make + "  -  " + KindName(c.type);
             page.Button(c.name.empty() ? hex : c.name, [this, key] { CheatVehicle(key); })
-                .Detail(c.make)
+                .Detail(detail)
                 .Hint("Enter: spawns it next to you.  Type to search, Backspace erases.");
         }
     }

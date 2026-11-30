@@ -328,7 +328,7 @@ void TestMenuBuilds() {
     }
     CHECK(sawPlayer && sawCount);
     // the vehicle page comes first; without a catalog it says it is waiting for one
-    CHECK(menu.Root().Items()[0].label == "Vehicles" && menu.Root().Items()[0].page->IsSearchable());
+    CHECK(menu.Root().Items()[0].label == "Vehicles");
     CHECK(menu.Root().Items()[0].page->Items().size() == 1 && menu.Root().Items()[0].page->Items()[0].dim);
     // open the Player page (its first row is a section heading) and toggle its first item through the menu
     menu.Handle(shvi::ui::Action::Down);
@@ -336,6 +336,39 @@ void TestMenuBuilds() {
     CHECK(menu.Current().Items()[0].kind == shvi::ui::Item::Section && menu.Cursor() == 1);
     menu.Handle(shvi::ui::Action::Select);
     CHECK(fx.t.Find("player.god")->on && Count("SET_ENTITY_INVINCIBLE") == 1);
+}
+
+void TestVehicleCatalogPages() {
+    // a one-model catalog (a plane): All vehicles and Planes, each searchable, Enter spawns it
+    Fixture fx;
+    static const char kName[] = "Velum", kMake[] = "Nagasaki";
+    for (const char* n : {"VI_VEHICLE_CATALOG", "VI_VEHICLE_CATALOG_KEY", "VI_VEHICLE_CATALOG_NAME", "VI_VEHICLE_CATALOG_MAKE",
+                          "VI_VEHICLE_CATALOG_TYPE", "VI_CHEAT_SPAWN_VEHICLE"})
+        g_bound.insert(H(n));
+    g_results[H("VI_VEHICLE_CATALOG")] = {1};
+    g_results[H("VI_VEHICLE_CATALOG_KEY")] = {0x1122334455667788ull};
+    g_results[H("VI_VEHICLE_CATALOG_NAME")] = {reinterpret_cast<std::uint64_t>(kName)};
+    g_results[H("VI_VEHICLE_CATALOG_MAKE")] = {reinterpret_cast<std::uint64_t>(kMake)};
+    g_results[H("VI_VEHICLE_CATALOG_TYPE")] = {1};
+    g_results[H("VI_CHEAT_SPAWN_VEHICLE")] = {1};
+    const int before = fx.t.CarsVersion();
+    fx.t.Refresh();
+    CHECK(fx.t.CarsVersion() == before + 1);
+    shvi::ui::Menu menu("FRO TRAINER");
+    fx.t.BuildMenu(menu);
+    const auto& kinds = menu.Root().Items()[0].page->Items();
+    CHECK(kinds.size() == 2 && kinds[0].label == "All vehicles" && kinds[1].label == "Planes" && kinds[1].tag == "1");
+    const shvi::ui::Page& all = *kinds[0].page;
+    CHECK(all.IsSearchable() && all.Items().size() == 2);  // the make's heading, then the plane
+    CHECK(all.Items()[0].label == "Nagasaki" && all.Items()[1].label == "Velum" && all.Items()[1].detail == "Nagasaki  -  Planes");
+    CHECK(kinds[1].page->IsSearchable() && kinds[1].page->Items()[1].detail == "Nagasaki");
+    menu.SetOpen(true);
+    menu.Handle(shvi::ui::Action::Select);  // Vehicles
+    menu.Handle(shvi::ui::Action::Select);  // All vehicles
+    for (char c : std::string("velu")) menu.Type(c);
+    CHECK(menu.Current().Items().size() == 2 && menu.Cursor() == 1);
+    menu.Handle(shvi::ui::Action::Select);
+    CHECK(Count("VI_CHEAT_SPAWN_VEHICLE") == 1 && Last("VI_CHEAT_SPAWN_VEHICLE")->args[0] == 0x1122334455667788ull);
 }
 
 void TestSetWantedAndVitals() {
@@ -510,6 +543,7 @@ int main() {
     TestWorldUsesNearbyEntitiesOnly();
     TestPedCashBlocked();
     TestMenuBuilds();
+    TestVehicleCatalogPages();
     TestStatusLine();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();

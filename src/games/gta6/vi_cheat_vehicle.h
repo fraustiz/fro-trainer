@@ -49,10 +49,15 @@ inline constexpr std::uint8_t kVehicleModelHashAtBytes[] = {0x56, 0x57, 0x48, 0x
                                                             0x4a, 0x10, 0x76, 0x7a, 0x44, 0x8b, 0x42, 0x0c, 0x45, 0x85, 0xc0, 0x74};
 inline constexpr std::uint32_t kVehicleModelPoolRva = 0x0A4B9C40;  // = HashAt + 9 + 0x05A0D5C7
 // pool: storage +0x00, stride u32 +0x08, capacity u32 +0x0C, flags* +0x28 (u32 per slot), live mask u32 +0x30
-// model info: u64 key +0x60, type byte +153 (low 3 bits, 5 = vehicle), name label u32 +0x118, make +0x11C
+// model info: u64 key +0x60, type byte +153 (low 3 bits, 5 = vehicle), name label u32 +0x118, make +0x11C,
+// vehicle type u32 +0x1DC. The type values come from the IS_THIS_MODEL_A_* handlers (0x144A89720 to
+// 0x144A89A20, helpers 0x14213BC50 to 0x14213BED0): 0 car, 1 plane, 2 quad bike, 5 helicopter, 7 motorbike,
+// 8 bicycle (IS_THIS_MODEL_A_BIKE takes 7 and 8), 9 to 11 boat (a jet ski has bit 7 of byte +0x408),
+// 12 and 13 train. 3, 4 and 6 are not tested by any of them.
 struct CatalogEntry {
     std::uint64_t key = 0;
     std::string name, make;
+    std::int32_t type = -1;
 };
 
 struct CheatVehicleState {
@@ -99,7 +104,7 @@ inline bool SehReadPool(std::uintptr_t global, RawPool* out) {
 }
 struct RawModel {
     std::uint64_t key = 0;
-    std::uint32_t nameLabel = 0, makeLabel = 0;
+    std::uint32_t nameLabel = 0, makeLabel = 0, type = 0;
     bool live = false, vehicle = false;
 };
 inline bool SehReadModel(const RawPool& pool, std::uint32_t i, RawModel* m) {
@@ -113,6 +118,7 @@ inline bool SehReadModel(const RawPool& pool, std::uint32_t i, RawModel* m) {
         m->key = *reinterpret_cast<const std::uint64_t*>(mi + 0x60);
         m->nameLabel = *reinterpret_cast<const std::uint32_t*>(mi + 0x118);
         m->makeLabel = *reinterpret_cast<const std::uint32_t*>(mi + 0x11C);
+        m->type = *reinterpret_cast<const std::uint32_t*>(mi + 0x1DC);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -154,6 +160,7 @@ inline void BuildCatalog(CheatVehicleState& s) {
             e.key = m.key;
             e.name = name;
             e.make = make;
+            e.type = static_cast<std::int32_t>(m.type);
             if (e.name == "NULL") e.name.clear();
             if (e.make == "NULL") e.make.clear();
             list.push_back(std::move(e));
@@ -221,6 +228,11 @@ inline const char* VehicleCatalogName(std::int32_t i) {
 inline const char* VehicleCatalogMake(std::int32_t i) {
     const CatalogEntry* e = CatalogAt(i);
     return e ? e->make.c_str() : "";
+}
+// The vehicle type (see CatalogEntry), -1 when out of range.
+inline std::int32_t VehicleCatalogType(std::int32_t i) {
+    const CatalogEntry* e = CatalogAt(i);
+    return e ? e->type : -1;
 }
 
 inline bool SehBytesMatch(std::uintptr_t at, const std::uint8_t* want, std::size_t n) {

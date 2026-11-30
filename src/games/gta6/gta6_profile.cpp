@@ -1680,6 +1680,7 @@ private:
             engine_.Bind<std::uint64_t(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_KEY"), &gta6::VehicleCatalogKey);
             engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_NAME"), &gta6::VehicleCatalogName);
             engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_MAKE"), &gta6::VehicleCatalogMake);
+            engine_.Bind<std::int32_t(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_TYPE"), &gta6::VehicleCatalogType);
         }
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
