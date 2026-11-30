@@ -163,9 +163,11 @@ struct CommandFile {
 void ScriptMain(void*) {
     using namespace shvi;
     trainer::Trainer t;
-    // The Z-ROX menu's look; SHVI_TRAINER_CLASSIC_LOOK=1 keeps the earlier one.
+    // The Z-ROX menu's look in purple; SHVI_TRAINER_CLASSIC_LOOK=1 keeps the earlier one.
     const char* classic = std::getenv("SHVI_TRAINER_CLASSIC_LOOK");
-    ui::Style style = classic && !std::strcmp(classic, "1") ? ui::Style{} : ui::BannerStyle("VI TRAINER");
+    ui::Style style = classic && !std::strcmp(classic, "1")
+                          ? ui::Style{}
+                          : ui::BannerStyle("FRO TRAINER", {157, 92, 255, 255}, {96, 40, 176, 255});
     if (classic && !std::strcmp(classic, "1")) style.maxVisible = 16;
     vi::EngineBackend backend;
 
@@ -199,7 +201,7 @@ void ScriptMain(void*) {
         api()->log(b);
     }
 
-    auto menu = std::make_unique<ui::Menu>("VI TRAINER");
+    auto menu = std::make_unique<ui::Menu>("FRO TRAINER");
     std::uint32_t lastRefresh = 0;
     bool built = false, lastExperimental = t.settings.allowExperimental;
     int lastUsable = -1, keyLog = 0;
@@ -217,7 +219,7 @@ void ScriptMain(void*) {
             if (!built || usable != lastUsable || lastExperimental != t.settings.allowExperimental) {
                 bool wasOpen = built && menu->IsOpen();
                 std::vector<int> path = built ? menu->Path() : std::vector<int>{};
-                menu = std::make_unique<ui::Menu>("VI TRAINER");
+                menu = std::make_unique<ui::Menu>("FRO TRAINER");
                 t.BuildMenu(*menu);
                 menu->RestorePath(path);
                 menu->SetOpen(wasOpen);

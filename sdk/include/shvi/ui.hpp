@@ -116,8 +116,9 @@ struct Style {
 };
 
 // The Z-ROX mod menu's look (GPL-3.0-or-later, crates/zrox/menu/Menu.hx): its 1920x1080 sizes at its
-// 1.5 scale, as screen fractions, and its colours. `name` goes on the banner.
-inline Style BannerStyle(std::string name) {
+// 1.5 scale, as screen fractions, and its colours. `name` goes on the banner; `accent` replaces Z-ROX's
+// green and `accentDark` is the ON of a selected (light) row.
+inline Style BannerStyle(std::string name, Color accent = {47, 212, 107, 255}, Color accentDark = {19, 128, 58, 255}) {
     Style s;
     s.x = 72.0f / 1920.0f;
     s.y = 72.0f / 1080.0f;
@@ -140,8 +141,8 @@ inline Style BannerStyle(std::string name) {
     s.bannerTag = "MOD MENU";
     s.bannerEdge = 6.0f / 1920.0f;
     s.selectedEdge = 6.0f / 1920.0f;
-    const Color accent{47, 212, 107, 255};
     s.accent = accent;
+    s.toggleOnSelected = accentDark;
     s.header = {22, 22, 22, 255};
     s.bannerBottom = {5, 5, 5, 255};
     s.sub = {0, 0, 0, 242};
