@@ -26,6 +26,12 @@ ScriptHook vérifie les octets du jeu avant chaque branchement et coupe la fonct
 
 Il n'y a aucun fichier du jeu dans ce dépôt. Il faut sa propre copie du jeu.
 
+## Licence
+
+Les ajouts de FRO Trainer sont sous licence **MIT** ([LICENSE](LICENSE)). Elle ne couvre pas le travail des autres :
+le code de ScriptHook VI importé de modpapi (publié sans licence) reste à son auteur, et le patch
+`hosts/victory/load_host_dlls.patch` est en GPL-3.0 comme VIctory.
+
 ---
 
 <h1 align="center">ScriptHook VI</h1>
