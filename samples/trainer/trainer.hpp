@@ -341,6 +341,7 @@ public:
         StepCollectionScan();
         StepRadioLog(now);
         StepSeat(now);
+        StepEngineTeleport(now);
     }
 
     // SHVI_RADIO_LOG=1: logs the player's radio station and whether they are in a vehicle when either
@@ -968,6 +969,44 @@ private:
             return;
         }
     }
+    // The game's own player teleport (START_PLAYER_TELEPORT, used by 16 of its scripts; the handler passes the
+    // player, position, heading and five flags to 0x141C2D220). Its flags' meaning is not known: all false.
+    // Watched for 20 s: how it ended goes to the log, and one still running then is cancelled.
+    struct EngineTp {
+        bool active = false;
+        std::uint32_t since = 0, lastLook = 0;
+        Vec3 to{};
+    };
+    bool EngineTeleport(Ctx& c, const Vec3& p) {
+        if (!OnMap(p) || !exists_("START_PLAYER_TELEPORT") || !exists_("GET_PLAYER_INDEX") || !exists_("GET_ENTITY_HEADING")) return false;
+        A::START_PLAYER_TELEPORT(A::GET_PLAYER_INDEX(), p, A::GET_ENTITY_HEADING(c.ped), false, false, false, false, false, false);
+        etp_ = {};
+        etp_.active = true;
+        etp_.since = clock_();
+        etp_.to = p;
+        char b[128];
+        std::snprintf(b, sizeof(b), "trainer: engine teleport to (%.1f, %.1f, %.1f) asked of the game", p.x, p.y, p.z);
+        Log(b);
+        return true;
+    }
+    void StepEngineTeleport(std::uint32_t now) {
+        if (!etp_.active || now - etp_.lastLook < 250) return;
+        etp_.lastLook = now;
+        const bool running = exists_("IS_PLAYER_TELEPORT_ACTIVE") && A::IS_PLAYER_TELEPORT_ACTIVE();
+        if (running && now - etp_.since < 20000) return;
+        etp_.active = false;
+        char b[192];
+        if (running) {
+            if (exists_("STOP_PLAYER_TELEPORT")) A::STOP_PLAYER_TELEPORT();
+            Log("trainer: engine teleport still running after 20 s: cancelled");
+            return;
+        }
+        const Vec3 at = exists_("GET_ENTITY_COORDS") ? A::GET_ENTITY_COORDS(ctx_.ped, true) : Vec3{};
+        std::snprintf(b, sizeof(b), "trainer: engine teleport over after %u ms, player at (%.1f, %.1f, %.1f), %.0f m from the target",
+                      now - etp_.since, at.x, at.y, at.z, std::sqrt(Dist2(at, etp_.to)));
+        Log(b);
+    }
+    EngineTp etp_;
     SeatWatch seat_;
     std::vector<Fav> favs_;
     std::string favFile_;
@@ -1917,14 +1956,20 @@ private:
 
         // ============================================================ TELEPORT
         Action(C::Teleport, "tp.waypoint", "To map waypoint", {"IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "SET_ENTITY_COORDS", "GET_ENTITY_COORDS"},
-               [](Ctx& c, Feature&) {
+               [this](Ctx& c, Feature&) {
                    if (!A::IS_WAYPOINT_ACTIVE()) { Log("trainer: no waypoint set"); return; }
-                   Vec3 w = A::_GET_WAYPOINT_COORDS();  // a guide name: what it returns is logged
+                   // The name is a guide's, but the handler (0x1444BE440) reads the waypoint object of the same
+                   // manager as IS_WAYPOINT_ACTIVE (0x1474FC268, +0x08) and gives (0, 0, 0) when it holds none.
+                   Vec3 w = A::_GET_WAYPOINT_COORDS();
                    Vec3 me = A::GET_ENTITY_COORDS(c.Target(), true);
                    char b[128];
                    std::snprintf(b, sizeof(b), "trainer: waypoint read as (%g, %g, %g)", w.x, w.y, w.z);
                    Log(b);
-                   MoveTo(c, V(w.x, w.y, w.z != 0.0f ? w.z : me.z));
+                   if (w.x == 0.0f && w.y == 0.0f) { Log("trainer: the waypoint has no position yet"); return; }
+                   const Vec3 to = V(w.x, w.y, w.z != 0.0f ? w.z : me.z);
+                   // Moving the player straight across the map crashed the game (30/11, 16:51): the game's own
+                   // teleport, which its scripts use, is asked first; the direct move stays for builds without it.
+                   if (!EngineTeleport(c, to)) MoveTo(c, to);
                });
         Action(C::Teleport, "tp.clearwaypoint", "Remove map waypoint", {"SET_WAYPOINT_OFF"}, [](Ctx&, Feature&) { A::SET_WAYPOINT_OFF(); });
         Float(C::Teleport, "tp.step", "Step (m)", {}, 5.0f, 1.0f, 500.0f, 1.0f, [](Ctx&, Feature&) {});

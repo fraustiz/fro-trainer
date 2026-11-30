@@ -18,6 +18,7 @@
 //   }
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -1220,10 +1221,18 @@ public:
         else if (key >= '0' && key <= '9') ch = static_cast<char>(key);
         else if (key == 0x20) ch = ' ';
         Action a = q->map_.Map(key);
+        // on a page with a search, the numpad's digits type digits instead of moving (arrows, Enter and
+        // Backspace still move): typing "1800" there used to toggle favourites and spawn cars
+        if (key >= 0x60 && key <= 0x69 && q->typing_.load(std::memory_order_relaxed)) {
+            ch = static_cast<char>('0' + (key - 0x60));
+            a = Action::None;
+        }
         std::lock_guard lock(q->mu_);
         if (ch && q->chars_.size() < 64) q->chars_.push_back(ch);
         if (a != Action::None && q->pending_.size() < 64) q->pending_.push_back(a);  // bounded: a stalled script can't grow it
     }
+    // Set each frame by the script: true while the open page has a search (Menu::Searching).
+    void SetTyping(bool on) { typing_.store(on, std::memory_order_relaxed); }
     // The next typed character, or 0.
     char PopChar() {
         std::lock_guard lock(mu_);
@@ -1246,6 +1255,7 @@ private:
     std::mutex mu_;
     std::deque<Action> pending_;
     std::deque<char> chars_;
+    std::atomic<bool> typing_{false};
 };
 
 }  // namespace shvi::ui

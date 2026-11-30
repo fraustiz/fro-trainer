@@ -359,6 +359,7 @@ void ScriptMain(void*) {
         padInput.Update(xpad.Buttons(now), NowMs(), menu->IsOpen(), padActions);
         if (padInput.AnyHeld()) lastPad = NowMs();
         for (ui::Action a : padActions) menu->Handle(a);
+        g_input.SetTyping(menu->Searching());
         if (menu->IsOpen()) vi::DisableMenuControls();
         // while the menu is driven by keys typed into a search, or by the controller, those buttons stay off the player
         if (menu->Searching() || (menu->IsOpen() && lastPad && NowMs() - lastPad < 3000)) vi::DisableTypingControls();

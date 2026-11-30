@@ -654,6 +654,20 @@ TEST(ui_button_side_action_and_live_badge) {
     CHECK(cars.Filter() == "bu" && cars.Items().size() == 1 && cars.Items()[0].label == "Bullet");
 }
 
+TEST(ui_numpad_types_digits_on_a_search_page) {
+    using namespace shvi::ui;
+    InputQueue q;
+    InputQueue::OnKey(vk::Numpad8, 1, &q);  // no search open: the numpad moves
+    CHECK(q.Pop() == Action::Up && q.PopChar() == 0);
+    q.SetTyping(true);
+    for (std::uint32_t k : {0x61u, 0x68u, 0x60u, 0x60u}) InputQueue::OnKey(k, 1, &q);  // "1800" on the numpad
+    InputQueue::OnKey(vk::Down, 1, &q);  // the arrows still move
+    std::string typed;
+    for (char c; (c = q.PopChar()) != 0;) typed += c;
+    CHECK(typed == "1800");
+    CHECK(q.Pop() == Action::Down && q.Pop() == Action::None);
+}
+
 TEST(ui_input_queue_keeps_typed_characters) {
     using namespace shvi::ui;
     InputQueue q;

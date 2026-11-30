@@ -275,6 +275,34 @@ void TestWaypoint() {
     g_results[H("IS_WAYPOINT_ACTIVE")] = {1};
     g_results[H("_GET_WAYPOINT_COORDS")] = {PackXY(100.0f, -200.0f), F(0.0f)};
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.0f, 2.0f), F(44.0f)};
+    // the game's own teleport first: player, position (keeps the height when the blip has none), heading, flags
+    g_results[H("GET_PLAYER_INDEX")] = {7};
+    fx.t.Activate("tp.waypoint");
+    const Call* e = Last("START_PLAYER_TELEPORT");
+    CHECK(e && e->args.size() == 10 && e->args[0] == 7 && e->args[1] == PackXY(100.0f, -200.0f) && e->args[2] == F(44.0f));
+    CHECK(Count("SET_ENTITY_COORDS") == 0);
+    // watched: over when the game says so, then logged
+    g_results[H("IS_PLAYER_TELEPORT_ACTIVE")] = {1};
+    fx.Frame(300);
+    CHECK(g_log.back().rfind("trainer: engine teleport to", 0) == 0);
+    g_results[H("IS_PLAYER_TELEPORT_ACTIVE")] = {0};
+    g_results[H("GET_ENTITY_COORDS")] = {PackXY(100.0f, -200.0f), F(44.0f)};
+    fx.Frame(300);
+    CHECK(g_log.back().rfind("trainer: engine teleport over after", 0) == 0 && g_log.back().find(", 0 m from") != std::string::npos);
+    // still running after 20 s: cancelled
+    g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.0f, 2.0f), F(44.0f)};
+    g_results[H("IS_PLAYER_TELEPORT_ACTIVE")] = {1};
+    fx.t.Activate("tp.waypoint");
+    for (int i = 0; i < 90; ++i) fx.Frame(250);
+    CHECK(Count("STOP_PLAYER_TELEPORT") == 1 && g_log.back() == "trainer: engine teleport still running after 20 s: cancelled");
+    // a waypoint flag with no waypoint object reads (0, 0, 0): nobody moves
+    const int engine = Count("START_PLAYER_TELEPORT");
+    g_results[H("_GET_WAYPOINT_COORDS")] = {PackXY(0.0f, 0.0f), F(0.0f)};
+    fx.t.Activate("tp.waypoint");
+    CHECK(Count("START_PLAYER_TELEPORT") == engine && g_log.back() == "trainer: the waypoint has no position yet");
+    // without the engine teleport bound: the direct move
+    g_bound.erase(H("START_PLAYER_TELEPORT"));
+    g_results[H("_GET_WAYPOINT_COORDS")] = {PackXY(100.0f, -200.0f), F(0.0f)};
     fx.t.Activate("tp.waypoint");
     const Call* c = Last("SET_ENTITY_COORDS");
     CHECK(c && c->args[2] == PackXY(100.0f, -200.0f) && c->args[3] == F(44.0f));  // keeps the height when the blip has none
