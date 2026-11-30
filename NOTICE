@@ -1,0 +1,18 @@
+FRO Trainer
+
+Scope of this license
+
+This MIT license covers the work of Fraustiz in this repository: the changes
+made in the commits that follow the first one ("Import de ScriptHook VI de
+modpapi").
+
+It does not cover, and does not relicense, work by others:
+
+- The code imported in the first commit comes from ScriptHook VI by modpapi
+  (https://github.com/modpapi/scripthook-vi), which was published without a
+  license. That code, and the parts of later files that are still modpapi's,
+  remain under their author's terms.
+- hosts/victory/load_host_dlls.patch patches VIctory and is GPL-3.0, like the
+  code it patches.
+- Some game addresses, byte patterns and menu layout values were taken from
+  Z-ROX (GPL-3.0-or-later); see the Credits section of README.md.
