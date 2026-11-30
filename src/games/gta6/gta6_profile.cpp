@@ -45,6 +45,7 @@
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
+#include "games/gta6/vi_cheat_vehicle.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -1669,6 +1670,8 @@ private:
         SHVI_LOG("gta6: %s", rep.log.c_str());
         InstallNativeTrace(t, exe.image.begin, exe.image.size);
         InstallWriteWatch(host.exeDir, exe.image.begin, exe.image.size);
+        if (gta6::InstallCheatVehicle(exe.image.begin, exe.image.size))
+            engine_.Bind<int(std::uint64_t)>(EngineHash("VI_CHEAT_SPAWN_VEHICLE"), &gta6::CheatSpawnVehicleQueue);
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);

@@ -358,7 +358,7 @@ void TestAsyncFeaturesAreBlocked() {
     // Runs 8 and 9 (2026-11-25): the async natives need a script program's Task<T>; both built-in tokens
     // took the game down. The features stay registered, are never run, and say why.
     Fixture fx;
-    for (const char* id : {"weapon.give", "weapon.giveall", "spawn.vehicle", "spawn.vehiclecopy"}) {
+    for (const char* id : {"weapon.give", "weapon.giveall"}) {
         trainer::Feature* f = fx.t.Find(id);
         CHECK(f && f->blocked && !f->available && !fx.t.Usable(*f));
         CHECK(fx.t.Label(*f).rfind("[blocked] ", 0) == 0);
@@ -395,7 +395,8 @@ void TestSpawnThroughScriptWrappers() {
     // unblocked 2026-11-26 (pinned task, 64-bit model key) and confirmed in game: usable without any switch
     CHECK(!fx.t.Find("spawn.clone")->blocked && fx.t.Find("spawn.clone")->checked);
     CHECK(fx.t.Find("spawn.clone")->available && !fx.t.Find("spawn.clone")->experimental && fx.t.Usable(*fx.t.Find("spawn.clone")));
-    CHECK(fx.t.Find("spawn.vehicle")->blocked);  // the vehicle creator has no script wrapper yet
+    // vehicles come from the game's vehicle cheat (ScriptHook's VI_CHEAT_SPAWN_VEHICLE), not the async creator
+    CHECK(!fx.t.Find("spawn.vehicle")->blocked && fx.t.Find("spawn.vehicle")->available);
     g_results[H("GET_ENTITY_MODEL")] = {0xCAFEu};
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(10.0f, 20.0f), F(30.0f)};
     g_results[H("GET_ENTITY_FORWARD_VECTOR")] = {PackXY(1.0f, 0.0f), F(0.0f)};
@@ -431,7 +432,20 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
     const char* saved = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
     const std::string previous = saved ? saved : "";
     VehicleExperimentEnv("");
-    { Fixture off; CHECK(off.t.Find("spawn.vehicle")->blocked); CHECK(!off.t.Activate("spawn.vehicle")); }
+    {
+        // Without the opt-in the listed model goes to the game's vehicle cheat, never to a script call.
+        Fixture off;
+        off.t.SetModelList({"0x123456789ABCDEF0"});
+        static int offCalls = 0;
+        offCalls = 0;
+        off.t.SetScriptCall([] { return true; }, [](std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t,
+                                                   std::uint64_t*, std::uint32_t) { ++offCalls; return SHVI_OK; });
+        off.t.Refresh();
+        CHECK(!off.t.Find("spawn.vehicle")->blocked);
+        CHECK(off.t.Activate("spawn.vehicle"));
+        CHECK(offCalls == 0 && Count("VI_CHEAT_SPAWN_VEHICLE") == 1);
+        CHECK(!g_log.empty() && g_log.back().find("0x123456789ABCDEF0") != std::string::npos);
+    }
     VehicleExperimentEnv("1");
     Fixture fx;
     static int calls = 0, pins = 0;
@@ -448,8 +462,7 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
         CHECK(task == 0x1234); ++pins; *pin = 7; return SHVI_OK;
     }, [](std::uint64_t) { return SHVI_OK; });
     fx.t.Refresh();
-    CHECK(!fx.t.Find("spawn.vehicle")->blocked && fx.t.Find("spawn.vehicle")->experimental);
-    CHECK(!fx.t.Find("spawn.vehiclecopy")->blocked && fx.t.Find("spawn.vehiclecopy")->experimental);
+    CHECK(!fx.t.Find("spawn.vehicle")->blocked && !fx.t.Find("spawn.vehiclecopy")->blocked);
     CHECK(fx.t.Find("weapon.give")->blocked && fx.t.Find("weapon.giveall")->blocked);
     fx.api.script_object_pin = nullptr;
     fx.api.script_object_unpin = nullptr;

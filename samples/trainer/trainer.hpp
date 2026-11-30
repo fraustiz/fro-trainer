@@ -720,6 +720,16 @@ private:
         if (models_.empty() || m->i < 0 || m->i >= static_cast<int>(models_.size())) return 0;
         return models_[static_cast<std::size_t>(m->i)];
     }
+    // Queues the model for the game's vehicle cheat; the vehicle shows up beside the player shortly after
+    // (no handle, not seated; the previous cheat vehicle goes away).
+    void CheatVehicle(ModelKey model) {
+        if (!model) { Log("trainer: no model selected"); return; }
+        const std::uint64_t queued = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_CHEAT_SPAWN_VEHICLE"), model);
+        char m[112];
+        std::snprintf(m, sizeof(m), "trainer: vehicle 0x%016llX %s", static_cast<unsigned long long>(model),
+                      (queued & 0xFFFFFFFF) ? "asked of the game's vehicle cheat" : "not spawned (cheat spawn unavailable)");
+        Log(m);
+    }
     // The 12-cell block exactly as the game's own initializer (native.func_00D151) and its caller leave it:
     // model +0x00, -1 +0x1C, position +0x20, heading +0x30, byte +0x3A = 1, byte +0x45 = 1, -1.0f +0x54.
     void SpawnVehicle(const Ctx& c, ModelKey model) {
@@ -1488,23 +1498,30 @@ private:
         Feature& model = ChoiceList(C::Spawn, "spawn.model", "Model (shvi\\trainer_models.txt)", {}, {"(list is empty)"}, [](Ctx&, Feature&) {});
         (void)model;
         Float(C::Spawn, "spawn.distance", "Distance ahead (m)", {}, 6.0f, 1.0f, 50.0f, 1.0f, [](Ctx&, Feature&) {});
+        // Vehicles come from the game's own vehicle cheat (ScriptHook's VI_CHEAT_SPAWN_VEHICLE): it loads any
+        // model and puts the vehicle next to the player a moment later. Script natives cannot create vehicles
+        // in this build (kAsyncBlocked); SpawnVehicle keeps that experiment for SHVI_EXPERIMENTAL_VEHICLE=1.
+        // VI_CHEAT_SPAWN_VEHICLE is a ScriptHook engine function, not a game native: it is not in the
+        // confidence table, and CheatVehicle logs when the host does not provide it.
         const char* vehicleExperiment = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
         const bool experimentalVehicle = vehicleExperiment && !std::strcmp(vehicleExperiment, "1");
-        { Feature& vf = Action(C::Spawn, "spawn.vehicle", "Spawn vehicle: listed model", {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
-               [this](Ctx& c, Feature&) { SpawnVehicle(c, SelectedModel()); });
-          vf.blocked = experimentalVehicle ? nullptr : kAsyncBlocked; vf.scriptCall = true; vf.guess = true; }
+        Action(C::Spawn, "spawn.vehicle", "Spawn vehicle: listed model", {},
+               [this, experimentalVehicle](Ctx& c, Feature&) {
+                   if (experimentalVehicle) SpawnVehicle(c, SelectedModel());
+                   else CheatVehicle(SelectedModel());
+               });
         { Feature& vf = Action(C::Spawn, "spawn.vehiclecopy", "Spawn vehicle: same model as mine or nearest",
-               {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_MODEL", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
+               {"GET_ENTITY_MODEL", "GET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) {
                    Ref src = c.veh;
                    if (!c.inVehicle) {
                        auto v = Nearby(c, SHVI_ENTITY_VEHICLE, 100.0f, true);
                        if (!v.empty()) src = v.front();
                    }
-                   if (Valid(src)) SpawnVehicle(c, ModelOf(src));
+                   if (Valid(src)) CheatVehicle(ModelOf(src));
                    else Log("trainer: no vehicle to copy");
                });
-          vf.blocked = experimentalVehicle ? nullptr : kAsyncBlocked; vf.scriptCall = true; vf.guess = true; }
+          (void)vf; }
         Action(C::Spawn, "spawn.collectvehicles", "Add nearby vehicle models to the list", {"GET_ENTITY_MODEL", "GET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) { CollectVehicleModels(c); });
         { Feature& sf = Action(C::Spawn, "spawn.ped", "Spawn ped: listed model", {"GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
