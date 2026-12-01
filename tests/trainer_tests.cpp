@@ -369,6 +369,67 @@ void TestPedCashBlocked() {
     CHECK(Count("GET_PED_MONEY") == 2);
 }
 
+// The inventory as read in the game on 2026-12-01: Jason's inventory shares its item map with another one;
+// two currency_cash items, the one on screen filed (two containers down) under the container whose slot is
+// Jason's tag.
+void TestCashFindsJasonsCarriedItem() {
+#if defined(_MSC_VER)
+    using trainer::HashName32;
+    struct alignas(16) Mem { std::uint8_t b[0x7800]; };
+    auto at = [](Mem& m) { return reinterpret_cast<std::uintptr_t>(m.b); };
+    auto put32 = [](Mem& m, std::size_t o, std::uint32_t v) { std::memcpy(m.b + o, &v, 4); };
+    auto put64 = [](Mem& m, std::size_t o, std::uint64_t v) { std::memcpy(m.b + o, &v, 8); };
+    std::vector<Mem> mem(16);
+    Mem &mgr = mem[0], &invGroups = mem[1], &jason = mem[2], &other = mem[3], &items = mem[4], &itemGroups = mem[5],
+        &cashDef = mem[6], &fishDef = mem[7], &root = mem[8], &jasonBox = mem[9], &wallet = mem[10],
+        &otherBox = mem[11], &carried = mem[12], &elsewhere = mem[13], &fish = mem[14], &gone = mem[15];
+    for (auto& m : mem) std::memset(m.b, 0, sizeof(m.b));
+    put32(mgr, 0x77C8, 1);
+    put64(mgr, 0x77D0, at(invGroups));
+    std::memset(invGroups.b, 0x80, 16);
+    invGroups.b[0] = 0x11, invGroups.b[5] = 0x22;
+    put32(invGroups, 16 + 0 * 16, 0xC0000002u), put64(invGroups, 16 + 0 * 16 + 8, at(other));
+    put32(invGroups, 16 + 5 * 16, 0xC0000003u), put64(invGroups, 16 + 5 * 16 + 8, at(jason));
+    put32(jason, 0x0C, 0xD07C7F8Du), put64(jason, 0x10, at(items));
+    put32(other, 0x0C, 0xDEA71BFAu), put64(other, 0x10, at(items));
+    put32(items, 0x60, 1), put64(items, 0x68, at(itemGroups));
+    std::memset(itemGroups.b, 0x80, 16);
+    auto item = [&](int slot, std::uint8_t ctrl, Mem& obj) {
+        itemGroups.b[slot] = ctrl;
+        put64(itemGroups, 16 + slot * 24 + 16, at(obj));
+    };
+    item(1, 0x01, elsewhere), item(4, 0x02, fish), item(7, 0x03, carried), item(9, 0xFE, gone);
+    put32(cashDef, 0x08, HashName32("currency_cash")), put32(cashDef, 0x10, HashName32("currency"));
+    put32(fishDef, 0x08, HashName32("fish")), put32(fishDef, 0x10, HashName32("currency"));
+    put64(jasonBox, 0x30, at(root)), put32(jasonBox, 0x40, 0xD07C7F8Du);
+    put64(wallet, 0x30, at(jasonBox)), put32(wallet, 0x40, 0xC83AE766u);
+    put64(otherBox, 0x30, at(root)), put32(otherBox, 0x40, 0x7802A00Fu);
+    put32(carried, 0x18, 49), put64(carried, 0x30, at(wallet)), put64(carried, 0x38, at(cashDef));
+    put32(elsewhere, 0x18, 15000), put64(elsewhere, 0x30, at(otherBox)), put64(elsewhere, 0x38, at(cashDef));
+    put32(fish, 0x18, 3), put64(fish, 0x30, at(wallet)), put64(fish, 0x38, at(fishDef));
+    put32(gone, 0x18, 7), put64(gone, 0x30, at(wallet)), put64(gone, 0x38, at(cashDef));  // deleted slot
+
+    CHECK(trainer::cash::Carried(at(mgr)) == at(carried) + 0x18);
+    CHECK(trainer::cash::Carried(at(mgr), 0xC0000002u) == 0);  // nothing filed under the other tag
+    CHECK(trainer::cash::Carried(0) == 0);
+
+    auto amount = [](Mem& m) { std::uint32_t v; std::memcpy(&v, m.b + 0x18, 4); return v; };
+    Fixture fx;
+    fx.t.SetCashManager([&] { return at(mgr); });
+    fx.t.Activate("player.cashfill");
+    CHECK(amount(carried) == 20000 && amount(elsewhere) == 15000 && amount(fish) == 3 && amount(gone) == 7);
+    CHECK(!g_log.empty() && g_log.back() == "trainer: cash 49 -> 20000");
+    fx.t.Activate("player.cashfill");
+    CHECK(g_log.back() == "trainer: cash already 20000, the cap is 20000");
+    itemGroups.b[7] = 0x80;  // the carried item gone: nothing written anywhere
+    fx.t.Activate("player.cashfill");
+    CHECK(g_log.back() == "trainer: cash: Jason's cash item not found in his inventory" && amount(elsewhere) == 15000);
+    fx.t.SetCashManager([] { return std::uintptr_t{0}; });
+    fx.t.Activate("player.cashfill");
+    CHECK(g_log.back() == "trainer: cash: Jason's cash item not found in his inventory");
+#endif
+}
+
 void TestMenuBuilds() {
     Fixture fx;
     shvi::ui::Menu menu("VI TRAINER");
@@ -788,6 +849,7 @@ int main() {
     TestTimeAndWeather();
     TestWorldUsesNearbyEntitiesOnly();
     TestPedCashBlocked();
+    TestCashFindsJasonsCarriedItem();
     TestMenuBuilds();
     TestVehicleCatalogPages();
     TestStatusLine();

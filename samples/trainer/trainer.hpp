@@ -73,9 +73,18 @@ inline bool Bump16(std::uintptr_t at) {
         return false;
     }
 }
+inline bool Store32(std::uintptr_t at, std::uint32_t v) {
+    __try {
+        *reinterpret_cast<volatile std::uint32_t*>(at) = v;
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
 #else
 inline bool Copy(void*, std::uintptr_t, std::size_t) { return false; }
 inline bool Bump16(std::uintptr_t) { return false; }
+inline bool Store32(std::uintptr_t, std::uint32_t) { return false; }
 #endif
 }  // namespace guarded
 
@@ -135,6 +144,109 @@ inline std::uint32_t HashName32(std::string_view s) {
     h += h << 3; h ^= h >> 11; h += h << 15;
     return h;
 }
+
+// Cash carried, found the way the game's balance native (_0x816B3FF0E9A2B799) finds it, build 1794606036.
+// The inventory manager (pointer at image+0xA922BD8) maps inventory ids to inventories: group count u32 at
+// +0x77C8, groups at +0x77D0, a group = 16 control bytes then 16 slots {u32 id, u64 inventory}. An inventory
+// holds its tag at +0x0C and its item map at +0x10 (group count +0x60, groups +0x68, slots {16-byte GUID,
+// u64 item}). An item: amount +0x18, GUID +0x28, parent item +0x30, definition +0x38 (name hash at +0x08,
+// category at +0x10), its slot in the parent +0x40. Jason (inventory 0xC0000003) shares the item map with
+// another inventory: his cash is the "currency_cash" item filed under the container whose slot is his tag.
+// Seen 2026-12-01: that item held the 10 $ on screen, another currency_cash item held 20 000 $ elsewhere.
+// The GUID differs between saves (…B0F6 on 2026-11-29, …B0F8 now), so it is not a key.
+namespace cash {
+inline constexpr std::uint32_t kBuild = 1794606036u;
+inline constexpr std::uintptr_t kManagerRva = 0xA922BD8;
+inline constexpr std::uint32_t kJason = 0xC0000003u;
+inline constexpr std::uint32_t kCap = 20000;  // the game's cap on cash carried
+
+template <class T>
+inline bool Read(std::uintptr_t at, T& out) { return at > 0xFFFF && guarded::Copy(&out, at, sizeof(T)); }
+
+// The value of the slot whose 32-bit key is `id`, in a map of `groups` groups of 16 slots of `slot` bytes.
+inline std::uintptr_t MapFind32(std::uintptr_t groups, std::uint32_t count, std::size_t slot, std::uint32_t id,
+                                std::size_t valueAt) {
+    if (!groups || count == 0 || count > 4096) return 0;
+    std::uint8_t g[16 + 16 * 24];
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (!guarded::Copy(g, groups + i * (16 + 16 * slot), 16 + 16 * slot)) return 0;
+        for (int s = 0; s < 16; ++s) {
+            if (g[s] & 0x80) continue;  // empty or deleted
+            std::uint32_t key;
+            std::uint64_t value;
+            std::memcpy(&key, g + 16 + s * slot, 4);
+            std::memcpy(&value, g + 16 + s * slot + valueAt, 8);
+            if (key == id) return static_cast<std::uintptr_t>(value);
+        }
+    }
+    return 0;
+}
+
+// The amount field of inventory `id`'s carried cash, or 0. `manager` is the inventory manager.
+inline std::uintptr_t Carried(std::uintptr_t manager, std::uint32_t id = kJason) {
+    std::uint32_t invCount = 0, itemCount = 0, tag = 0;
+    std::uint64_t invGroups = 0, items = 0, itemGroups = 0;
+    if (!Read(manager + 0x77C8, invCount) || !Read(manager + 0x77D0, invGroups)) return 0;
+    std::uintptr_t inv = MapFind32(static_cast<std::uintptr_t>(invGroups), invCount, 16, id, 8);
+    if (!inv || !Read(inv + 0x0C, tag) || !Read(inv + 0x10, items)) return 0;
+    if (!Read(static_cast<std::uintptr_t>(items) + 0x60, itemCount) ||
+        !Read(static_cast<std::uintptr_t>(items) + 0x68, itemGroups) || itemCount == 0 || itemCount > 4096)
+        return 0;
+    const std::uint32_t name = HashName32("currency_cash"), category = HashName32("currency");
+    std::uint8_t g[16 + 16 * 24];
+    for (std::uint32_t i = 0; i < itemCount; ++i) {
+        if (!guarded::Copy(g, static_cast<std::uintptr_t>(itemGroups) + i * sizeof(g), sizeof(g))) return 0;
+        for (int s = 0; s < 16; ++s) {
+            if (g[s] & 0x80) continue;
+            std::uint64_t item;
+            std::memcpy(&item, g + 16 + s * 24 + 16, 8);
+            std::uint64_t def = 0;
+            std::uint32_t defName = 0, defCategory = 0;
+            if (!Read(static_cast<std::uintptr_t>(item) + 0x38, def) || !Read(static_cast<std::uintptr_t>(def) + 0x08, defName) ||
+                !Read(static_cast<std::uintptr_t>(def) + 0x10, defCategory) || defName != name || defCategory != category)
+                continue;
+            std::uint64_t at = item;
+            for (int depth = 0; depth < 8; ++depth) {  // up the containers to the one filed under the tag
+                std::uint64_t parent = 0;
+                std::uint32_t slotHash = 0;
+                if (!Read(static_cast<std::uintptr_t>(at) + 0x30, parent) || !parent) break;
+                if (Read(static_cast<std::uintptr_t>(parent) + 0x40, slotHash) && slotHash == tag)
+                    return static_cast<std::uintptr_t>(item) + 0x18;
+                at = parent;
+            }
+        }
+    }
+    return 0;
+}
+
+// Base of the title image (the mapped exe whose PE timestamp is `build`), or 0.
+inline std::uintptr_t GameImage(std::uint32_t build) {
+#ifdef _WIN32
+    static std::uintptr_t cached = 0;
+    if (cached) return cached;
+    MEMORY_BASIC_INFORMATION m{};
+    for (std::uintptr_t a = 0x10000; VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m));) {
+        std::uintptr_t base = reinterpret_cast<std::uintptr_t>(m.BaseAddress);
+        if (m.Type == MEM_IMAGE && m.AllocationBase == m.BaseAddress && m.State == MEM_COMMIT &&
+            !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+            IMAGE_DOS_HEADER dos{};
+            IMAGE_NT_HEADERS64 nt{};
+            if (Read(base, dos) && dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew > 0 && dos.e_lfanew < 0x1000 &&
+                Read(base + static_cast<std::uintptr_t>(dos.e_lfanew), nt) && nt.Signature == IMAGE_NT_SIGNATURE &&
+                nt.FileHeader.TimeDateStamp == build)
+                return cached = base;
+        }
+        std::uintptr_t next = base + m.RegionSize;
+        if (next <= a) break;
+        a = next;
+    }
+#else
+    (void)build;
+#endif
+    return 0;
+}
+}  // namespace cash
+
 // "name" or "0xHEX" -> hash (a user list entry)
 inline std::uint64_t ParseHashEntry(const std::string& e) {
     if (e.size() > 2 && e[0] == '0' && (e[1] == 'x' || e[1] == 'X')) return std::strtoull(e.c_str() + 2, nullptr, 16);
@@ -263,6 +375,8 @@ public:
     using PinFn = std::function<int(std::uint64_t, std::uint64_t*)>;
     using UnpinFn = std::function<int(std::uint64_t)>;
     void SetPin(PinFn pin, UnpinFn unpin) { pinScript_ = std::move(pin); unpinScript_ = std::move(unpin); }
+    // Where the cash button finds the inventory manager (default: the title image, see trainer::cash).
+    void SetCashManager(std::function<std::uintptr_t()> m) { cashManager_ = std::move(m); }
 
     Settings settings;
     std::vector<Feature>& Features() { return features_; }
@@ -680,39 +794,6 @@ private:
         std::snprintf(b, sizeof(b), "trainer: teleport to (%.1f, %.1f, %.1f)%s", p.x, p.y, p.z, c.inVehicle ? " with the vehicle" : "");
         Log(b);
         return true;
-    }
-
-    // The amount field of Jason's cash record, or null. Checked: the hash before the vtable, a vtable in the
-    // title image range, the cash GUID. The record sat at the same address in every run so far: tried first.
-    static std::uint32_t* FindJasonCash() {
-#ifdef _WIN32
-        constexpr std::uint64_t kGuid = 0x1DF675BB8FEEB0F6ull;
-        auto check = [](std::uintptr_t guidAt) -> std::uint32_t* {
-            MEMORY_BASIC_INFORMATION m{};
-            std::uintptr_t rec = guidAt - 0x30;  // the hash; the vtable follows, the amount is at +0x20
-            if (!VirtualQuery(reinterpret_cast<void*>(rec), &m, sizeof(m)) || m.State != MEM_COMMIT ||
-                !(m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) ||
-                rec + 0x38 > reinterpret_cast<std::uintptr_t>(m.BaseAddress) + m.RegionSize)
-                return nullptr;
-            const auto* w = reinterpret_cast<const std::uint64_t*>(rec);
-            if ((w[0] & 0xFFFFFFFFull) != 0x58DD14DAull || (w[1] >> 40) != 0x7Full || w[6] != kGuid) return nullptr;
-            return reinterpret_cast<std::uint32_t*>(rec + 0x20);
-        };
-        static std::uintptr_t cached = 0xE08C25460;
-        if (auto* q = check(cached)) return q;
-        for (std::uintptr_t a = 0xD00000000ull; a < 0x1100000000ull;) {
-            MEMORY_BASIC_INFORMATION m{};
-            if (!VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m))) break;
-            std::uintptr_t base = reinterpret_cast<std::uintptr_t>(m.BaseAddress), end = base + m.RegionSize;
-            if (m.State == MEM_COMMIT && (m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(m.Protect & PAGE_GUARD)) {
-                for (std::uintptr_t p = (base + 7) & ~std::uintptr_t(7); p + 8 <= end; p += 8)
-                    if (*reinterpret_cast<const std::uint64_t*>(p) == kGuid)
-                        if (auto* q = check(p)) { cached = p; return q; }
-            }
-            a = end;
-        }
-#endif
-        return nullptr;
     }
 
     static constexpr int kVitals = 6;  // the engine accepts index 0..5
@@ -1488,17 +1569,28 @@ private:
         Float(C::Player, "player.regen", "Health recharge multiplier", {"SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER", "GET_PLAYER_INDEX"},
               1.0f, 0.0f, 20.0f, 0.5f,
               [](Ctx&, Feature& f) { A::SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER(A::GET_PLAYER_INDEX(), f.f); });
-        // Jason's cash is an inventory item (inventory 0xC0000003); its record holds the amount 0x18 after the
-        // vtable, the GUID 0x28 after it. Found in the live game on 2026-11-29 (purchases go through it, read back
-        // by _0x816B3FF0E9A2B799). The game caps cash carried at 20 000. Writing the amount there alone kept
-        // purchases working (2026-11-29, 18:34); writing other copies too had broken them.
-        Action(C::Player, "player.cashfill", "Cash: fill up to 20 000 $ (Jason)", {}, [](Ctx&, Feature&) {
-            std::uint32_t* q = FindJasonCash();
-            if (!q) { Log("trainer: cash record not found"); return; }
-            char b[96];
-            std::snprintf(b, sizeof(b), "trainer: cash %u -> 20000", *q);
-            *q = 20000;
-            Log(b);
+        // Jason's cash is an inventory item (see trainer::cash). Writing its amount field alone kept purchases
+        // working (2026-11-29, 18:34); writing other copies too had broken them.
+        Action(C::Player, "player.cashfill", "Cash: fill up to 20 000 $ (Jason)", {}, [this](Ctx&, Feature&) {
+            std::uintptr_t manager = 0;
+            if (cashManager_) {
+                manager = cashManager_();
+            } else {
+                std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
+                std::uintptr_t image = build == cash::kBuild ? cash::GameImage(build) : 0;
+                std::uint64_t m = 0;
+                if (!image || !cash::Read(image + cash::kManagerRva, m)) {
+                    Log("trainer: cash: game build " + std::to_string(build) + " not supported or image not found");
+                    return;
+                }
+                manager = static_cast<std::uintptr_t>(m);
+            }
+            std::uintptr_t at = cash::Carried(manager);
+            std::uint32_t before = 0;
+            if (!at || !cash::Read(at, before)) { Log("trainer: cash: Jason's cash item not found in his inventory"); return; }
+            if (before >= cash::kCap) { Log("trainer: cash already " + std::to_string(before) + ", the cap is 20000"); return; }
+            if (!guarded::Store32(at, cash::kCap)) { Log("trainer: cash: write refused"); return; }
+            Log("trainer: cash " + std::to_string(before) + " -> 20000");
         });
         // The fog id (the native's Hash) is not known: one candidate per press, the log says which was used.
         ChoiceList(C::World, "world.fowid", "Map reveal: fog id to try", {}, {"0", "current character", "jason", "lucia"},
@@ -2492,6 +2584,7 @@ private:
     ScriptCall callScript_;
     PinFn pinScript_;
     UnpinFn unpinScript_;
+    std::function<std::uintptr_t()> cashManager_;
     std::string status_;
     std::uint32_t lastTick_ = 0;
     float noclipInput_ = 0.0f;
