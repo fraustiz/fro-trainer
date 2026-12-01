@@ -461,10 +461,16 @@ void TestVehicleCatalogPages() {
     fx.Frame(200);
     CHECK(Count("SET_PED_INTO_VEHICLE") == 1);  // once
 
+    // A second spawn less than 3 s after the first is ignored (the game crashed after quick successions)
+    menu.Handle(Action::Select);
+    CHECK(Count("VI_CHEAT_SPAWN_VEHICLE") == 1);
+    fx.Frame(2500);
+
     // "Keep the previous vehicle" passes flag 1; with "Get in" off nobody is seated
     fx.t.settings.keepPrevious = true;
     fx.t.settings.getIn = false;
     menu.Handle(Action::Select);
+    CHECK(Count("VI_CHEAT_SPAWN_VEHICLE") == 2);
     CHECK(Last("VI_CHEAT_SPAWN_VEHICLE")->args == (std::vector<std::uint64_t>{key, 1}));
     g_vehicles = {kVeh, shvi_entity_ref{0x5555, 0x6666}};
     fx.Frame(200);

@@ -1050,8 +1050,27 @@ public:
     int CarsVersion() const { return carsVersion_; }
 
 private:
+    // Spawns at least kSpawnGapMs apart: on 2026-11-30 (moto) and 2026-12-01 (third boat in 9 s) the game
+    // crashed in its own code about a second after spawns in quick succession. A press sooner is ignored.
+    static constexpr std::uint32_t kSpawnGapMs = 3000;
+    std::uint32_t lastSpawn_ = 0;
+    bool spawnedOnce_ = false;
+    bool SpawnAllowed() {
+        const std::uint32_t now = clock_();
+        if (spawnedOnce_ && now - lastSpawn_ < kSpawnGapMs) {
+            char b[112];
+            std::snprintf(b, sizeof(b), "trainer: spawn ignored, %u ms since the last one (at least %u ms apart)",
+                          now - lastSpawn_, kSpawnGapMs);
+            Log(b);
+            return false;
+        }
+        spawnedOnce_ = true;
+        lastSpawn_ = now;
+        return true;
+    }
     void CheatVehicle(ModelKey model) {
         if (!model) { Log("trainer: no model selected"); return; }
+        if (!SpawnAllowed()) return;
         const std::int32_t flags = settings.keepPrevious ? 1 : 0;
         const std::uint64_t queued = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_CHEAT_SPAWN_VEHICLE"), model, flags);
         char m[112];
@@ -1081,6 +1100,7 @@ private:
             Log("trainer: vehicle experiment requires opt-in and task pin support");
             return;
         }
+        if (!SpawnAllowed()) return;
         std::uint64_t args[13] = {};
         std::copy(std::begin(b), std::end(b), args);
         retry_.active = false;
