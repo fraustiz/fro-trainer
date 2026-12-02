@@ -91,19 +91,6 @@ Sorties : `build\Release\shvi_core.dll` et `build\shvi\plugins\trainer.asi`. Les
 
 Le menu propose la mise à jour dès que le tag de la dernière version est plus récent que la sienne.
 
-## Crédits
-
-- **ScriptHook VI** de [modpapi](https://github.com/modpapi/scripthook-vi) : le cœur, le SDK, la NativeDB,
-  l'exemple de trainer d'où vient celui-ci, et le bouton de voiture personnelle (#11, Adraenor). Les documents
-  de [`docs/`](docs) viennent de là.
-- **Z-ROX** : les adresses et octets de la triche véhicule, du catalogue de modèles et de `Text_GetString`,
-  et le look `BannerStyle` du menu.
-- Les types de véhicule ont été relevés dans les handlers `IS_THIS_MODEL_A_*` du jeu. Les plafonds BuckMe
-  viennent de guides de joueurs, vérifiés en jeu au niveau 100 000 $.
-
-Il n'y a aucun fichier du jeu dans ce dépôt.
-
 ## Licence
 
-Ajouts de FRO Trainer : MIT ([LICENSE](LICENSE), [NOTICE](NOTICE)). Code de ScriptHook VI : GPL-3.0-or-later,
-chez modpapi. Patch `hosts/victory` : GPL-3.0, comme VIctory.
+Voir [LICENSE](LICENSE) et [NOTICE](NOTICE). Il n'y a aucun fichier du jeu dans ce dépôt.
