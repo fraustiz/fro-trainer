@@ -2627,6 +2627,11 @@ private:
                 if (!StepFirstPerson(c)) f.on = false;
             };
             fp.guess = true;  // rotation order 2 is GTA V's, and the eye offset is not measured in this game yet
+            // 02/12 11:53:16, eikkapine: the game ended 0.5 s after the switch, before the trainer logged anything
+            // more, with no crash report (no handler ran: a fail-fast, most likely). So the camera was being made
+            // (CreateCamera entered past its script-window test, under the script lock). Making engine objects from
+            // the tick thread outside the scripts' window is what broke ped creation too (runs 10-15).
+            fp.blocked = "making the camera from the trainer's thread ended the game (02/12)";
         }
         Float(C::Misc, "misc.fpfov", "First-person field of view", {}, 80.0f, 60.0f, 100.0f, 5.0f, [](Ctx&, Feature&) {});
         Float(C::Misc, "misc.fpheight", "First-person eye height (m)", {}, 0.65f, 0.30f, 0.95f, 0.05f, [](Ctx&, Feature&) {});

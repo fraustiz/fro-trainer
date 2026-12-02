@@ -478,6 +478,13 @@ void TestFirstPerson() {
     e.state = [d] { return d->state; };
     Fixture fx;
     fx.t.SetCamEngine(e);
+    // blocked since it ended the game: the switch does nothing and says why
+    fx.t.Set("misc.firstperson", true);
+    CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty() && fx.t.FirstPersonCamera() == -1);
+    CHECK(g_log.back().rfind("blocked: First-person view (", 0) == 0);
+    fx.t.settings.runBlocked = true;  // the logic itself, for when it has a safe thread to run on
+    fx.t.Refresh();
+    CHECK(fx.t.Find("misc.firstperson")->available);
     g_results[H("DOES_CAM_EXIST")] = {1};
     g_results[H("IS_CAM_RENDERING")] = {1};
     g_results[H("GET_GAMEPLAY_CAM_ROT")] = {PackXY(-10.0f, 0.0f), F(90.0f)};
