@@ -1,7 +1,6 @@
 # FRO Trainer
 
-Trainer (mod menu) pour le mode histoire de GTA VI, construit sur
-[ScriptHook VI](https://github.com/modpapi/scripthook-vi) de modpapi.
+Trainer (mod menu) pour le mode histoire de GTA VI.
 
 Il vise un seul build du jeu : l'exe Xbox Series `game_scarlett_master.exe` 1.0.2.1 (horodatage 1794606036),
 lancé sur PC par une couche de compatibilité basée sur VIctory. Sur un autre build, ScriptHook désactive ce
