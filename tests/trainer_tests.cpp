@@ -976,6 +976,132 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
     VehicleExperimentEnv(previous.c_str());
 }
 
+void TestJasonVehicleRegistration() {
+    Fixture fx(true, false);
+    constexpr std::uint64_t service = 0x6000, jason = 0x072B3FF4;
+    std::uint32_t active = 0, tracked = 0x5678;
+    bool staleCache = false;
+    int lookups = 0, registrations = 0, finalizations = 0;
+    fx.t.SetScriptCall([] { return true; }, [&](std::uint32_t program, std::uint32_t offset,
+            const std::uint64_t* args, std::uint32_t argc, std::uint64_t* result, std::uint32_t retc) {
+        if (offset == 0x4C5B7) {
+            CHECK(program == 0x0E8E47D1 && argc == 4 && args[0] == service && args[1] == jason);
+            CHECK(args[2] && args[3] == 0 && retc == 1 && result);
+            *reinterpret_cast<std::uint64_t*>(args[2]) = 0x4000;
+            *result = 1;
+        } else if (offset == 0x6E0BD) {
+            ++lookups;
+            CHECK(program == 0x08D17348 && argc == 1 && args[0] == 0x4000);
+            CHECK(retc == 2 && result);
+            result[0] = active ? 0x80000000u : 0;
+            result[1] = active ? (staleCache ? 0xB000u : 0x8000u) : 0;
+        } else if (offset == 0x6F19F) {
+            CHECK(program == 0x08D17348 && argc == 4 && args[0] == 0x4000 && args[1] == 0x80000000);
+            CHECK(args[3] && retc == 1 && result);
+            *reinterpret_cast<std::uint64_t*>(args[3]) = args[2] + 0x400;
+            *result = 1;
+        } else if (offset == 0x2756B9) {
+            CHECK(program == 0x08D17348 && argc == 1 && retc == 1 && result);
+            *result = args[0] + 0x400;
+            g_results[H("VI_GET_JASON_VEHICLE_ITEM_SERIAL")] = {args[0] == 0x8400 ? active : 0};
+        } else if (offset == 0x612CD5) {
+            CHECK(program == 0x08D17348 && argc == 2 && args[0] == 0x4000 && args[1] && result);
+            *reinterpret_cast<std::uint64_t*>(args[1]) = 0x10000;
+            *result = active ? 1 : 0;
+        } else if (offset == 0x81050) {
+            CHECK(program == 0xB6CB0CEB && argc == 1 && args[0] == 0x10000 && retc == 1 && result);
+            *result = active ? 2 : 0;
+        } else if (offset == 0x810A2) {
+            CHECK(program == 0xB6CB0CEB && argc == 2 && args[0] == 0x10000 && args[1] < 2 && retc == 8);
+            result[0] = 0x80000000;
+            result[1] = args[1] == 0 ? 0xB000 : 0x8000;
+        } else if (offset == 0x2373F9) {
+            CHECK(program == 0x0E8E47D1 && argc == 2 && args[0] == service && args[1] == jason);
+            CHECK(retc == 1 && result);
+            *result = tracked;
+        } else if (offset == 0x3A1A82) {
+            ++finalizations;
+            CHECK(program == 0x0E8E47D1 && retc == 0 && !result);
+            CHECK((std::vector<std::uint64_t>(args, args + argc) == std::vector<std::uint64_t>{
+                       service, kVeh.lo, kVeh.hi, 1, 0x1234, 0x80000000, 0x8000, 0x5678, 1}));
+        } else {
+            CHECK(program == 0x0E8E47D1);
+            ++registrations;
+            CHECK(offset == 0x3B079C && retc == 0 && !result);
+            CHECK((std::vector<std::uint64_t>(args, args + argc) == std::vector<std::uint64_t>{
+                       service, kVeh.lo, kVeh.hi, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0x8DDD3E99}));
+        }
+        return SHVI_OK;
+    });
+    fx.t.Refresh();
+    auto activate = [&] { CHECK(fx.t.Activate("veh.jasonpersonal")); };
+    activate();
+    CHECK(fx.t.Status().find("Enter the vehicle") != std::string::npos);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    activate();
+    CHECK(fx.t.Status().find("as Jason") != std::string::npos);
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {jason};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {1};
+    activate();
+    fx.Frame();
+    CHECK(lookups == 0 && registrations == 0);
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {service};
+    fx.Frame();  // Two zero serials must never count as the same registered vehicle.
+    CHECK(lookups == 1 && registrations == 1);
+    CHECK(Last("DECOR_GET_INT")->args == (std::vector<std::uint64_t>{kVeh.lo, kVeh.hi, 0x45EEBD7D}));
+    activate();
+    g_results[H("DECOR_GET_INT")] = {0x1234};
+    fx.Frame(250);
+    CHECK(registrations == 1 && fx.t.Status().find("now this vehicle") == std::string::npos);
+    active = 0x1234;
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {};  // Stock registration may eject the player.
+    g_results[H("DOES_ENTITY_EXIST")] = {0};
+    fx.Frame(250);
+    CHECK(finalizations == 0 && fx.t.Status().find("now this vehicle") == std::string::npos);
+    tracked = active;  // The stock callback completed after the garage grant.
+    fx.Frame(250);
+    CHECK(fx.t.Status().find("now this vehicle") != std::string::npos);
+    CHECK(Last("VI_GET_JASON_VEHICLE_ITEM_SERIAL")->args[0] == 0x8800);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    fx.Frame();
+    activate();
+    CHECK(registrations == 1 && fx.t.Status().find("already") != std::string::npos);
+    // A garage item can already be equipped while the story still tracks the prior car.
+    tracked = 0x5678;
+    staleCache = true;
+    activate();
+    CHECK(registrations == 1 && finalizations == 1);
+    activate();
+    fx.Frame(1050);
+    CHECK(registrations == 1 && finalizations == 1 && fx.t.Status().find("now this vehicle") == std::string::npos);
+    tracked = active;
+    fx.Frame(250);
+    CHECK(fx.t.Status().find("now this vehicle") != std::string::npos);
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {1};
+    activate();
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi + 1};
+    fx.Frame();
+    CHECK(registrations == 1 && fx.t.Status().find("Stay in the selected vehicle") != std::string::npos);
+    activate();
+    fx.Frame(10000);
+    CHECK(fx.t.Status().find("unavailable") != std::string::npos);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {service};
+    active = 0x5678;
+    fx.Frame();
+    activate();
+    fx.Frame(10000);
+    CHECK(registrations == 2 && fx.t.Status().find("did not confirm") != std::string::npos);
+    activate();
+    active = 0x1234;
+    tracked = 0x89AB;  // A different story operation replaced the original official car.
+    fx.Frame(1250);
+    CHECK(registrations == 3 && finalizations == 1 && fx.t.Status().find("changed during") != std::string::npos);
+}
+
 void TestStatusLine() {
     Fixture fx;
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.5f, 2.5f), F(3.5f)};
@@ -1142,6 +1268,7 @@ int main() {
     TestFirstPersonEntry();
     TestVehicleCatalogPages();
     TestStatusLine();
+    TestJasonVehicleRegistration();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();
     TestSpawnThroughScriptWrappers();

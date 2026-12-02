@@ -1199,7 +1199,9 @@ std::int64_t ScriptCallDetour(void* thread, void* fn, std::uint32_t argc, const 
     // creation still faults in the pooled allocator, so the proven placement stays.
     ++depth;
     std::int64_t r = g_call.original(thread, fn, argc, args, ret, retc);
-    if (--depth == 0) {
+    // A plugin's VM call can invoke another script while this thread is servicing
+    // the outer tick. Keep its borrowed thread available for subsequent calls.
+    if (--depth == 0 && !t_tickThread) {
         t_tickThread = thread;  // idle between the game's own calls: ABI 1.6 may run script functions on it
         TickAfterScriptCall();
         t_tickThread = nullptr;
@@ -1264,6 +1266,56 @@ std::uint64_t NowUs() {
     return static_cast<std::uint64_t>(c.QuadPart) * 1000000ull / static_cast<std::uint64_t>(freq.QuadPart);
 }
 
+// The registration service belongs to the main story VM. Request one tick on its
+// thread if the menu was opened on another worker. Keep regular menu ticks alive.
+constexpr std::uint32_t kMainStory = 0x5B5EEFFEu;
+std::atomic<bool> g_wantStoryTick{false};
+
+bool IsMainStoryTick() {
+    __try {
+        const auto t = reinterpret_cast<std::uintptr_t>(t_tickThread);
+        const auto root = t ? gta6::script::ThreadView(t).RootProgram() : 0;
+        return root && gta6::script::ProgramView(root).NameHash() == kMainStory;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool IsStoryObject(std::uintptr_t object, std::uint32_t program, std::uint32_t typeIndex) {
+    if (!object) return false;
+    const auto type = *reinterpret_cast<const std::uintptr_t*>(object);
+    if (!type) return false;
+    const auto owner = *reinterpret_cast<const std::uintptr_t*>(type + 0x50);
+    if (!owner || gta6::script::ProgramView(owner).NameHash() != program ||
+        gta6::script::ProgramView(owner).TypeCount() <= typeIndex) return false;
+    const auto types = *reinterpret_cast<const std::uintptr_t*>(owner + 0x30);
+    return type == types + typeIndex * 136ull;
+}
+
+std::uint32_t JasonVehicleItemSerial(std::uintptr_t item) {
+    __try {
+        // The vehicle inventory detail returned by the engine has type 0x7bee
+        // in 08D17348 (48391B87 local type 0x972). Payload follows its type pointer.
+        if (!IsStoryObject(item, 0x48391B87u, 0x972)) return 0;
+        const auto* data = reinterpret_cast<const std::uint32_t*>(item + sizeof(std::uintptr_t));
+        return data[2] == 0x072B3FF4u && (data[7] & (1u << 11)) ? data[3] : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+std::uint64_t JasonVehicleService() {
+    if (!IsMainStoryTick()) {
+        g_wantStoryTick.store(true, std::memory_order_relaxed);
+        return 1;  // Wait for the owning thread. Nothing retained across callbacks.
+    }
+    __try {
+        const auto cell = gta6::script::StaticAddress(reinterpret_cast<std::uintptr_t>(t_tickThread),
+                                                       0x08D17348u, 0x4868);
+        const auto services = cell ? *reinterpret_cast<const std::uintptr_t*>(cell) : 0;
+        if (!IsStoryObject(services, 0xC3607FD5u, 0x41A)) return 0;
+        const auto manager = *reinterpret_cast<const std::uintptr_t*>(services + 0x58);
+        if (!IsStoryObject(manager, 0x0E8E47D1u, 0x4D1)) return 0;
+        return *reinterpret_cast<const std::uint32_t*>(manager + 0x124) == 0x072B3FF4u ? manager : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 // Runs after each outermost script_call. The gate pins the first thread and spaces ticks
 // (scripts call many times a frame), so plugins tick about once a frame on the script thread.
 void TickAfterScriptCall() {
@@ -1273,7 +1325,9 @@ void TickAfterScriptCall() {
     static std::atomic_flag busy = ATOMIC_FLAG_INIT;
     if (busy.test_and_set(std::memory_order_acquire)) return;
     struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
-    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs())) return;
+    const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
+                           g_wantStoryTick.exchange(false, std::memory_order_relaxed);
+    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
     std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
     if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
     // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
@@ -1670,6 +1724,10 @@ private:
             return id;
         };
         NativeBindReport rep = BindNativeTable(t, build_, exe.image.begin, exe.image.size, readId, engine_);
+        if (build_ == 1794606036u && g_call.original) {
+            engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JASON_VEHICLE_SERVICE"), &JasonVehicleService);
+            engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
+        }
         SHVI_LOG("gta6: %s", rep.log.c_str());
         InstallNativeTrace(t, exe.image.begin, exe.image.size);
         InstallWriteWatch(host.exeDir, exe.image.begin, exe.image.size);

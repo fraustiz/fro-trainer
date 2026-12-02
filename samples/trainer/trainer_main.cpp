@@ -367,7 +367,7 @@ void ScriptMain(void*) {
         // while the menu is driven by keys typed into a search, or by the controller, those buttons stay off the player
         if (menu->Searching() || (menu->IsOpen() && lastPad && NowMs() - lastPad < 3000)) vi::DisableTypingControls();
 
-        if (t.settings.showStatus && !t.Status().empty()) {  // a small dark pill at the top left
+        if ((t.settings.showStatus || t.HasNotice()) && !t.Status().empty()) {  // a small dark pill at the top left
             ui::DrawCmd bg, d;
             d.kind = ui::DrawCmd::Text;
             d.text = t.Status();

@@ -76,6 +76,9 @@ contradicts the layout.
   doors, handbrake, burnout, engine power, top speed limit, steering bias, never fall off, no gravity,
   invisible, burst / fix tyres, mark as owned, launch upwards, put out fire, enter nearest vehicle,
   explode, delete.
+  As Jason, enter any car and choose **Vehicle → Personal vehicle → Replace Jason's personal vehicle**.
+  The trainer uses the car you are in, regardless of model. Wait for confirmation before saving.
+  Replacing the car can remove the previous one from Jason's garage.
 - **Spawn:** vehicle / ped / object from a model list or as a copy of the nearest one (or of the player),
   delete nearby peds / vehicles.
 - **Teleport** (moves the vehicle when driving): map waypoint (go to / remove), step forward / up / down, nine save
