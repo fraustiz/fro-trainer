@@ -449,35 +449,37 @@ void TestCashFindsJasonsCarriedItem() {
     CHECK(amount(luciaCash) == 20000 && amount(cashA) == 5983 && amount(cashB) == 42626 && others());
     CHECK(g_log.back() == "trainer: Lucia's cash 250 -> 20000");
 
-    // The bank: the amount goes to the main part only, and the total stops at 2 000 000 000.
-    CHECK(fx.t.Find("player.bankamount")->i == 0);
-    fx.t.Activate("player.bankadd");
-    CHECK(amount(cashB) == 52626 && amount(cashA) == 5983 && others());
-    CHECK(g_log.back() == "trainer: bank 48609 -> 58609");
-    put32(cashB, 0x18, 1949994017);  // total 1 950 000 000: 100 000 000 more would pass the limit
-    fx.t.Find("player.bankamount")->i = 4;
-    fx.t.Activate("player.bankadd");
-    CHECK(amount(cashB) == 1999994017 && amount(cashA) == 5983 && others());
-    CHECK(g_log.back() == "trainer: bank 1950000000 -> 2000000000");
-    fx.t.Find("player.bankamount")->i = 5;
-    fx.t.Activate("player.bankadd");
-    CHECK(amount(cashB) == 1999994017 && g_log.back() == "trainer: bank already 2000000000, the trainer stops at 2000000000");
-    put32(cashB, 0x18, 42626);
-    fx.t.Activate("player.bankadd");  // "up to 2 000 000 000 $"
-    CHECK(amount(cashB) == 1999994017 && g_log.back() == "trainer: bank 48609 -> 2000000000");
+    // The bank: the main part is filled so that the total reaches the BuckMe limit picked, never more; the
+    // lowest limit is the default.
+    CHECK(fx.t.Find("player.banklevel")->i == 0);
+    fx.t.Activate("player.bankfill");
+    CHECK(amount(cashB) == 42626 && amount(cashA) == 5983 && others());
+    CHECK(g_log.back() == "trainer: bank already 48609, the limit picked is 15000");
+    fx.t.Find("player.banklevel")->i = 1;
+    fx.t.Activate("player.bankfill");
+    CHECK(amount(cashB) == 94017 && amount(cashA) == 5983 && others());
+    CHECK(g_log.back() == "trainer: bank 48609 -> 100000");
+    fx.t.Activate("player.bankfill");
+    CHECK(amount(cashB) == 94017 && g_log.back() == "trainer: bank already 100000, the limit picked is 100000");
+    fx.t.Find("player.banklevel")->i = 3;
+    fx.t.Activate("player.bankfill");
+    CHECK(amount(cashB) == 1994017 && amount(cashA) == 5983 && g_log.back() == "trainer: bank 100000 -> 2000000");
+    put32(cashB, 0x18, 1999994017);  // over every limit (what the trainer wrote before): left as it is
+    fx.t.Activate("player.bankfill");
+    CHECK(amount(cashB) == 1999994017 && g_log.back() == "trainer: bank already 2000000000, the limit picked is 2000000");
     put32(cashB, 0x18, 42626);
     put32(decoyDef, 0x08, 0x33D93B8Cu);  // two main parts: which one is the bank is no longer known
-    fx.t.Activate("player.bankadd");
+    fx.t.Activate("player.bankfill");
     CHECK(amount(cashB) == 42626 && amount(decoyCash) == 95000 && g_log.back() == "trainer: bank: account not found in the inventory");
 
     itemGroups.b[7] = 0x80;  // the carried item gone: nothing written anywhere
     fx.t.Activate("player.cashfill");
-    CHECK(g_log.back() == "trainer: cash: no cash item for Jason (the game makes it once Jason carries money)");
+    CHECK(g_log.back() == "trainer: cash: no cash item for Jason (the game removes it at 0 $: withdraw a little at an ATM, then try again)");
     CHECK(amount(elsewhere) == 15000 && amount(luciaCash) == 20000);
     fx.t.SetCashManager([] { return std::uintptr_t{0}; });
     fx.t.Activate("player.cashfill.lucia");
     CHECK(g_log.back() == "trainer: cash: the game's inventory is not there yet");
-    fx.t.Activate("player.bankadd");
+    fx.t.Activate("player.bankfill");
     CHECK(g_log.back() == "trainer: cash: the game's inventory is not there yet");
 #endif
 }

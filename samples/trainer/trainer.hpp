@@ -157,11 +157,16 @@ inline std::uint32_t HashName32(std::string_view s) {
 // The GUID differs between saves (…B0F6 on 2026-11-29, …B0F8 now), so it is not a key.
 // Lucia (inventory 0xC0000002) shares that item map; her cash is filed the same way under her own tag.
 //
-// The bank account, matched on 2026-12-02 against the balance the game showed (48 609 $ = 5 983 + 42 626): a
-// container of definition 0x33D93B8C, filed at slot 0xC83AE766 right under the root of that item map, holds parts
-// (slot 0x58DD14DA) that each hold one currency_cash item. The balance is their sum. The names behind these hashes
-// are not known. Writing the amount of the 0x33894998 part alone (42 626 -> 142 626, then 1 999 994 017) showed
-// the new balance in the game and kept it running.
+// The bank account (BuckMe "Compte courant"), matched on 2026-12-02 against the balance the game showed (48 609 $ =
+// 5 983 + 42 626): a container of definition 0x33D93B8C ("bank_checking"), filed at slot 0xC83AE766 right under the
+// root of that item map, holds parts (slot 0x58DD14DA) that each hold one currency_cash item. The balance is their
+// sum. The game pays from the 0x26457C8E part first, then from the 0x33894998 part; a part whose item reaches 0 is
+// removed. The account has a limit set by the BuckMe level (player guides: 15 000, 100 000, 500 000, 2 000 000 $).
+// Seen in game on 2026-12-02, at the 100 000 $ level: with 1 999 994 017 $ in the 0x33894998 part, payments and
+// ATM withdrawals that needed it were refused and the app showed "Solde maximum atteint"; with 44 899 $ or more in
+// the 0x26457C8E part they were refused too; with 99 999 $ in the 0x33894998 part alone the app showed no warning,
+// 499 000 $ brought it back, and lowering the amount made the account usable again in the same session.
+// So the trainer writes the 0x33894998 part only, and never above the level the player picks.
 namespace cash {
 inline constexpr std::uint32_t kBuild = 1794606036u;
 inline constexpr std::uintptr_t kManagerRva = 0xA922BD8;
@@ -170,8 +175,8 @@ inline constexpr std::uint32_t kLucia = 0xC0000002u;
 inline constexpr std::uint32_t kCap = 20000;  // the game's cap on cash carried
 inline constexpr std::uint32_t kBankDef = 0x33D93B8Cu, kBankMainPart = 0x33894998u;
 inline constexpr std::uint32_t kHolderSlot = 0xC83AE766u, kPartSlot = 0x58DD14DAu;
-// Kept under 2^31 - 1 so that money the game adds later cannot overflow a signed 32-bit sum.
-inline constexpr std::uint64_t kBankMax = 2000000000;
+// The account's limit at each BuckMe level, lowest first. Above it, the game stops paying from the account.
+inline constexpr std::uint64_t kBankLimits[] = {15000, 100000, 500000, 2000000};
 
 template <class T>
 inline bool Read(std::uintptr_t at, T& out) { return at > 0xFFFF && guarded::Copy(&out, at, sizeof(T)); }
@@ -810,7 +815,7 @@ public:
                                      "player.nogravity", "player.entitygravity", "player.nocollision"}},
             {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.sweat", "player.clean", "player.extinguish"}},
             {C::Player, "Story", {"player.bringsecond", "player.stoptasks"}},
-            {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.bankamount", "player.bankadd"}},
+            {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.banklevel", "player.bankfill"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
             {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.givecount", "weapon.give",
@@ -1974,7 +1979,7 @@ private:
                 std::uintptr_t at = cash::Carried(manager, inventory);
                 std::uint32_t before = 0;
                 if (!at || !cash::Read(at, before)) {
-                    Log("trainer: cash: no cash item for " + who + " (the game makes it once " + who + " carries money)");
+                    Log("trainer: cash: no cash item for " + who + " (the game removes it at 0 $: withdraw a little at an ATM, then try again)");
                     return;
                 }
                 if (before >= cash::kCap) { Log("trainer: " + who + "'s cash already " + std::to_string(before) + ", the cap is 20000"); return; }
@@ -1984,25 +1989,24 @@ private:
         };
         Action(C::Player, "player.cashfill", "Cash: fill up to 20 000 $ (Jason)", {}, fillCash(cash::kJason, "Jason"));
         Action(C::Player, "player.cashfill.lucia", "Cash: fill up to 20 000 $ (Lucia)", {}, fillCash(cash::kLucia, "Lucia"));
-        // The bank has no cap seen so far; the trainer stops at cash::kBankMax. Only the main part is written.
-        ChoiceList(C::Player, "player.bankamount", "Bank: amount to add", {},
-                   {"10 000 $", "100 000 $", "1 000 000 $", "10 000 000 $", "100 000 000 $", "Up to 2 000 000 000 $"},
-                   [](Ctx&, Feature&) {});
-        Action(C::Player, "player.bankadd", "Bank: add the amount", {}, [this](Ctx&, Feature&) {
-            static constexpr std::uint64_t kAmounts[] = {10000, 100000, 1000000, 10000000, 100000000, cash::kBankMax};
+        // Above its BuckMe limit the account stops paying (see trainer::cash), and the trainer cannot read the
+        // level: the player picks it, lowest by default. Only the main part is written.
+        ChoiceList(C::Player, "player.banklevel", "Bank: your BuckMe limit", {},
+                   {"15 000 $", "100 000 $", "500 000 $", "2 000 000 $ (Premium)"}, [](Ctx&, Feature&) {});
+        Action(C::Player, "player.bankfill", "Bank: fill up to that limit", {}, [this](Ctx&, Feature&) {
             std::uintptr_t manager = CashManager();
             if (!manager) return;
             cash::Bank bank = cash::FindBank(manager);
             std::uint64_t before = 0;
             if (!bank.main || !cash::Read(bank.main, before)) { Log("trainer: bank: account not found in the inventory"); return; }
-            if (bank.total >= cash::kBankMax) {
-                Log("trainer: bank already " + std::to_string(bank.total) + ", the trainer stops at 2000000000");
+            int choice = std::clamp(Find("player.banklevel")->i, 0, static_cast<int>(std::size(cash::kBankLimits)) - 1);
+            const std::uint64_t limit = cash::kBankLimits[choice];
+            if (bank.total >= limit) {
+                Log("trainer: bank already " + std::to_string(bank.total) + ", the limit picked is " + std::to_string(limit));
                 return;
             }
-            int choice = std::clamp(Find("player.bankamount")->i, 0, static_cast<int>(std::size(kAmounts)) - 1);
-            std::uint64_t add = std::min(kAmounts[choice], cash::kBankMax - bank.total);
-            if (!guarded::Store32(bank.main, static_cast<std::uint32_t>(before + add))) { Log("trainer: bank: write refused"); return; }
-            Log("trainer: bank " + std::to_string(bank.total) + " -> " + std::to_string(bank.total + add));
+            if (!guarded::Store32(bank.main, static_cast<std::uint32_t>(before + (limit - bank.total)))) { Log("trainer: bank: write refused"); return; }
+            Log("trainer: bank " + std::to_string(bank.total) + " -> " + std::to_string(limit));
         });
         // The fog id (the native's Hash) is not known: one candidate per press, the log says which was used.
         ChoiceList(C::World, "world.fowid", "Map reveal: fog id to try", {}, {"0", "current character", "jason", "lucia"},
