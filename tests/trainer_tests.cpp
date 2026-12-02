@@ -544,10 +544,10 @@ void TestFirstPerson() {
     CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty());
     CHECK(g_log.back() == "trainer: first person not started: a script camera is already on screen (a mission or a cutscene)");
     d->state = 3;
-    d->problem = "the game's session is not running";
+    d->problem = "the game's script camera director is not there yet";
     fx.t.Set("misc.firstperson", true);
     CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty());
-    CHECK(g_log.back() == "trainer: first person not started: the game's session is not running");
+    CHECK(g_log.back() == "trainer: first person not started: the game's script camera director is not there yet");
     d->problem.clear();
     d->next = -1;  // the game refused
     fx.t.Set("misc.firstperson", true);
@@ -573,6 +573,32 @@ void TestFirstPerson() {
     fx.Frame();
     CHECK(!fx.t.Find("misc.firstperson")->on && g_log.back() == "trainer: first person off: the player died");
     CHECK(d->log.back() == "destroy 8" && d->state == 3);
+}
+
+void TestFirstPersonEntry() {
+#if defined(_MSC_VER) && defined(_M_X64)
+    // A function of CreateCamera's shape: its prologue, a refusal (-1) that the entry skips, a body that
+    // returns director + metadata and clobbers rsi/rdi, and the epilogue that restores them.
+    static const std::uint8_t fn[] = {
+        0x56, 0x57, 0x48, 0x83, 0xEC, 0x28,        // push rsi; push rdi; sub rsp,28h
+        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xEB, 0x0A,  // mov eax,-1; jmp epilogue
+        0x48, 0x89, 0xCF, 0x89, 0xD0, 0x01, 0xF8,  // body: mov rdi,rcx; mov eax,edx; add eax,edi
+        0x48, 0x31, 0xF6,                          //       xor rsi,rsi
+        0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E, 0xC3,  // add rsp,28h; pop rdi; pop rsi; ret
+    };
+    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    CHECK(page != nullptr);
+    if (!page) return;
+    std::memcpy(page, fn, sizeof(fn));
+    const auto start = reinterpret_cast<std::uintptr_t>(page);
+    auto entry = trainer::fpcam::CreateEntry();
+    CHECK(entry != nullptr);
+    int sum = 0;
+    for (int i = 0; i < 3; ++i) sum += trainer::fpcam::GuardedCreate(entry, 5, 10u + static_cast<std::uint32_t>(i), start + 13);
+    CHECK(sum == 15 + 16 + 17);  // the body ran and returned here, three times, the caller's registers intact
+    CHECK(reinterpret_cast<int (*)(std::uintptr_t, std::uint32_t)>(page)(5, 10) == -1);  // called whole: refused
+    VirtualFree(page, 0, MEM_RELEASE);
+#endif
 }
 
 void TestMenuSizeIsKept() {
@@ -1011,6 +1037,7 @@ int main() {
     TestMenuBuilds();
     TestMenuSizeIsKept();
     TestFirstPerson();
+    TestFirstPersonEntry();
     TestVehicleCatalogPages();
     TestStatusLine();
     TestSetWantedAndVitals();

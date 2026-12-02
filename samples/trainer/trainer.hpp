@@ -259,24 +259,36 @@ inline std::uintptr_t GameImage(std::uint32_t build) {
 //     any script, so they would call through a null pointer. RENDER_SCRIPT_CAMS goes through the script
 //     director's override, which only forwards inside a script's update.
 // So the camera is made, shown and removed by the director's own functions, under the script lock that
-// every command handler takes. Nothing is called unless the first bytes of each function are as read.
+// every command handler takes. Nothing is called unless the bytes of each function are as read.
+//
+// CreateCamera first refuses (-1) unless a byte the game raises while its scripts run is 1 (0x14AB7F998: set
+// by the update step 0x1429ECEC0, cleared by 0x1429ED340). The trainer ticks outside that window: in game on
+// 2026-12-02 every try was refused with it at 0. So, as Z-ROX does, the call enters the function after that
+// test, with the frame its prologue builds (CreateEntry). What the test guards against is the camera list
+// changing while the camera update reads it; the camera is made once when the option is switched on.
 namespace fpcam {
 inline constexpr std::uint32_t kBuild = 1794606036u;
 inline constexpr std::uint32_t kDefaultScripted = 0x019286A9u;  // joaat("DEFAULT_SCRIPTED_CAMERA"): the camera metadata
 inline constexpr int kOff = 3;                                   // director render state: 0 in, 1 on, 2 out, 3 off
 inline constexpr std::uintptr_t kDirectorGlobal = 0x99FECF0;     // the script camera director (what kDirector reads)
 inline constexpr std::uintptr_t kScriptLock = 0xAAD44E0;         // the lock every command handler takes (recursive)
-inline constexpr std::uintptr_t kSessionFlag = 0xAB7F998;        // byte: 1 while a game session runs; kCreate refuses otherwise
 inline constexpr std::uintptr_t kRenderState = 0x258;            // u32 in the director
+inline constexpr std::uintptr_t kCreateBody = 0x0F;              // in kCreate: the code after the script-window test
 
 struct Site {
     std::uintptr_t rva;
-    std::uint8_t bytes[24];
+    std::uint8_t bytes[32];
     std::size_t n;
 };
 inline constexpr Site kDirector{0x4EE7630, {0x48, 0x8B, 0x05, 0xB9, 0x76, 0xB1, 0x04, 0xC3}, 8};  // mov rax,[rip+X]; ret
-// i32 CreateCamera(director, u32 metadata): handle, or -1 (it first checks kSessionFlag: cmp byte [rip+X],1)
-inline constexpr Site kCreate{0x5A734C0, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0xCB, 0xC4, 0x10, 0x05, 0x01, 0x75}, 14};
+// i32 CreateCamera(director, u32 metadata): handle, or -1. push rsi; push rdi; sub rsp,28h; cmp byte [rip+X],1;
+// jne; then the body: mov rdi,rcx; mov ecx,edx; mov edx,0FE12CE88h; call (the camera factory).
+inline constexpr Site kCreate{0x5A734C0,
+                              {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0xCB, 0xC4, 0x10, 0x05, 0x01, 0x75, 0x66,
+                               0x48, 0x89, 0xCF, 0x89, 0xD1, 0xBA, 0x88, 0xCE, 0x12, 0xFE, 0xE8},
+                              26};
+// Its only way out: add rsp,28h; pop rdi; pop rsi; ret (the -1 path jumps here too).
+inline constexpr Site kCreateEnd{0x5A7352E, {0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E, 0xC3}, 7};
 // void DestroyCamera(director, i32 handle)
 inline constexpr Site kDestroy{0x57F3240, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCE, 0x89, 0xD1, 0xE8}, 13};
 // void StartRendering(director, u32 blend ms, u8): state 1 at once when the blend is 0
@@ -306,14 +318,30 @@ inline bool Matches(std::uintptr_t image, const Site& s) {
 }
 
 #if defined(_MSC_VER)
-using CreateFn = int (*)(std::uintptr_t, std::uint32_t);
+// entry(director, metadata, body): builds CreateCamera's frame (push rsi; push rdi; sub rsp,28h), then jumps
+// to `body`. The body ends with the function's own epilogue, which returns to entry's caller. Nine bytes in
+// a page of their own, made executable once.
+using EntryFn = int (*)(std::uintptr_t, std::uint32_t, std::uintptr_t);
+inline EntryFn CreateEntry() {
+    static const EntryFn entry = []() -> EntryFn {
+        static const std::uint8_t code[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x41, 0xFF, 0xE0};  // ...; jmp r8
+        void* p = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!p) return nullptr;
+        std::memcpy(p, code, sizeof(code));
+        DWORD old = 0;
+        if (!VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old)) return nullptr;
+        FlushInstructionCache(GetCurrentProcess(), p, sizeof(code));
+        return reinterpret_cast<EntryFn>(p);
+    }();
+    return entry;
+}
 using DestroyFn = void (*)(std::uintptr_t, int);
 using RenderFn = void (*)(std::uintptr_t, std::uint32_t, std::uint8_t);
 using LockFn = void (*)(std::uintptr_t);
 // A fault inside the game's function must not leave the script lock held: the callers leave it after these.
-inline int GuardedCreate(CreateFn f, std::uintptr_t dir, std::uint32_t meta) {
+inline int GuardedCreate(EntryFn entry, std::uintptr_t dir, std::uint32_t meta, std::uintptr_t body) {
     __try {
-        return f(dir, meta);
+        return entry(dir, meta, body);
     } __except (1) {
         return -2;
     }
@@ -350,7 +378,8 @@ inline Engine RealEngine() {
             live->looked = true;
             std::uintptr_t img = build == kBuild ? cash::GameImage(build) : 0;
             bool ok = img != 0;
-            for (const Site* s : {&kDirector, &kCreate, &kDestroy, &kStart, &kStop, &kLockEnter, &kLockLeave}) ok = ok && Matches(img, *s);
+            for (const Site* s : {&kDirector, &kCreate, &kCreateEnd, &kDestroy, &kStart, &kStop, &kLockEnter, &kLockLeave})
+                ok = ok && Matches(img, *s);
             live->image = ok ? img : 0;
         }
         return live->image;
@@ -365,8 +394,9 @@ inline Engine RealEngine() {
         std::uintptr_t img = image();
         if (!img) return "this game build is not supported, or its camera functions are not as read";
         if (!director()) return "the game's script camera director is not there yet";
-        std::uint8_t session = 0;
-        if (!cash::Read(img + kSessionFlag, session) || session != 1) return "the game's session is not running";
+#if defined(_MSC_VER)
+        if (!CreateEntry()) return "no executable page for the camera call";
+#endif
         return {};
     };
 #if defined(_MSC_VER)
@@ -382,7 +412,7 @@ inline Engine RealEngine() {
     e.create = [locked](std::uint32_t meta) {
         int h = -3;
         locked([&](std::uintptr_t img, std::uintptr_t dir) {
-            h = GuardedCreate(reinterpret_cast<CreateFn>(img + kCreate.rva), dir, meta);
+            h = GuardedCreate(CreateEntry(), dir, meta, img + kCreate.rva + kCreateBody);
             return h >= 0;
         });
         return h;
