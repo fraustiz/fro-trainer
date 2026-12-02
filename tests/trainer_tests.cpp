@@ -369,9 +369,9 @@ void TestPedCashBlocked() {
     CHECK(Count("GET_PED_MONEY") == 2);
 }
 
-// The inventory as read in the game on 2026-12-01: Jason's inventory shares its item map with another one;
-// two currency_cash items, the one on screen filed (two containers down) under the container whose slot is
-// Jason's tag.
+// The inventory as read in the game on 2026-12-01 and 2026-12-02: Jason's inventory shares its item map with
+// Lucia's; the cash on screen is filed (two containers down) under the container whose slot is the character's
+// tag. The bank account is a container right under the root whose parts each hold one currency_cash item.
 void TestCashFindsJasonsCarriedItem() {
 #if defined(_MSC_VER)
     using trainer::HashName32;
@@ -379,10 +379,13 @@ void TestCashFindsJasonsCarriedItem() {
     auto at = [](Mem& m) { return reinterpret_cast<std::uintptr_t>(m.b); };
     auto put32 = [](Mem& m, std::size_t o, std::uint32_t v) { std::memcpy(m.b + o, &v, 4); };
     auto put64 = [](Mem& m, std::size_t o, std::uint64_t v) { std::memcpy(m.b + o, &v, 8); };
-    std::vector<Mem> mem(16);
+    std::vector<Mem> mem(31);
     Mem &mgr = mem[0], &invGroups = mem[1], &jason = mem[2], &other = mem[3], &items = mem[4], &itemGroups = mem[5],
         &cashDef = mem[6], &fishDef = mem[7], &root = mem[8], &jasonBox = mem[9], &wallet = mem[10],
-        &otherBox = mem[11], &carried = mem[12], &elsewhere = mem[13], &fish = mem[14], &gone = mem[15];
+        &otherBox = mem[11], &carried = mem[12], &elsewhere = mem[13], &fish = mem[14], &gone = mem[15],
+        &luciaBox = mem[16], &luciaWallet = mem[17], &luciaCash = mem[18], &bankDef = mem[19], &partADef = mem[20],
+        &partBDef = mem[21], &decoyDef = mem[22], &bank = mem[23], &partA = mem[24], &partB = mem[25],
+        &cashA = mem[26], &cashB = mem[27], &decoy = mem[28], &decoyPart = mem[29], &decoyCash = mem[30];
     for (auto& m : mem) std::memset(m.b, 0, sizeof(m.b));
     put32(mgr, 0x77C8, 1);
     put64(mgr, 0x77D0, at(invGroups));
@@ -408,25 +411,74 @@ void TestCashFindsJasonsCarriedItem() {
     put32(elsewhere, 0x18, 15000), put64(elsewhere, 0x30, at(otherBox)), put64(elsewhere, 0x38, at(cashDef));
     put32(fish, 0x18, 3), put64(fish, 0x30, at(wallet)), put64(fish, 0x38, at(fishDef));
     put32(gone, 0x18, 7), put64(gone, 0x30, at(wallet)), put64(gone, 0x38, at(cashDef));  // deleted slot
+    // Lucia's cash, filed like Jason's under her tag.
+    put64(luciaBox, 0x30, at(root)), put32(luciaBox, 0x40, 0xDEA71BFAu);
+    put64(luciaWallet, 0x30, at(luciaBox)), put32(luciaWallet, 0x40, 0xC83AE766u);
+    put32(luciaCash, 0x18, 250), put64(luciaCash, 0x30, at(luciaWallet)), put64(luciaCash, 0x38, at(cashDef));
+    // The bank (two parts, 5 983 + 42 626) and another account built the same way with another definition.
+    put32(bankDef, 0x08, 0x33D93B8Cu), put32(partADef, 0x08, 0x26457C8Eu), put32(partBDef, 0x08, 0x33894998u);
+    put32(decoyDef, 0x08, 0x3CC125DEu);
+    put64(bank, 0x30, at(root)), put64(bank, 0x38, at(bankDef)), put32(bank, 0x40, 0xC83AE766u);
+    put64(partA, 0x30, at(bank)), put64(partA, 0x38, at(partADef)), put32(partA, 0x40, 0x58DD14DAu);
+    put64(partB, 0x30, at(bank)), put64(partB, 0x38, at(partBDef)), put32(partB, 0x40, 0x58DD14DAu);
+    put32(cashA, 0x18, 5983), put64(cashA, 0x30, at(partA)), put64(cashA, 0x38, at(cashDef));
+    put32(cashB, 0x18, 42626), put64(cashB, 0x30, at(partB)), put64(cashB, 0x38, at(cashDef));
+    put64(decoy, 0x30, at(root)), put64(decoy, 0x38, at(decoyDef)), put32(decoy, 0x40, 0xC83AE766u);
+    put64(decoyPart, 0x30, at(decoy)), put64(decoyPart, 0x38, at(partBDef)), put32(decoyPart, 0x40, 0x58DD14DAu);
+    put32(decoyCash, 0x18, 95000), put64(decoyCash, 0x30, at(decoyPart)), put64(decoyCash, 0x38, at(cashDef));
+    item(2, 0x04, luciaCash), item(3, 0x05, cashA), item(5, 0x06, cashB), item(6, 0x07, decoyCash);
 
     CHECK(trainer::cash::Carried(at(mgr)) == at(carried) + 0x18);
-    CHECK(trainer::cash::Carried(at(mgr), 0xC0000002u) == 0);  // nothing filed under the other tag
+    CHECK(trainer::cash::Carried(at(mgr), 0xC0000002u) == at(luciaCash) + 0x18);
+    CHECK(trainer::cash::Carried(at(mgr), 0xC0000009u) == 0);  // no such inventory
     CHECK(trainer::cash::Carried(0) == 0);
+    trainer::cash::Bank found = trainer::cash::FindBank(at(mgr));
+    CHECK(found.total == 48609 && found.parts == 2 && found.main == at(cashB) + 0x18);
+    CHECK(trainer::cash::FindBank(0).parts == 0);
 
     auto amount = [](Mem& m) { std::uint32_t v; std::memcpy(&v, m.b + 0x18, 4); return v; };
+    auto others = [&] { return amount(elsewhere) == 15000 && amount(fish) == 3 && amount(gone) == 7 && amount(decoyCash) == 95000; };
     Fixture fx;
     fx.t.SetCashManager([&] { return at(mgr); });
     fx.t.Activate("player.cashfill");
-    CHECK(amount(carried) == 20000 && amount(elsewhere) == 15000 && amount(fish) == 3 && amount(gone) == 7);
-    CHECK(!g_log.empty() && g_log.back() == "trainer: cash 49 -> 20000");
+    CHECK(amount(carried) == 20000 && amount(luciaCash) == 250 && amount(cashB) == 42626 && others());
+    CHECK(!g_log.empty() && g_log.back() == "trainer: Jason's cash 49 -> 20000");
     fx.t.Activate("player.cashfill");
-    CHECK(g_log.back() == "trainer: cash already 20000, the cap is 20000");
+    CHECK(g_log.back() == "trainer: Jason's cash already 20000, the cap is 20000");
+    fx.t.Activate("player.cashfill.lucia");
+    CHECK(amount(luciaCash) == 20000 && amount(cashA) == 5983 && amount(cashB) == 42626 && others());
+    CHECK(g_log.back() == "trainer: Lucia's cash 250 -> 20000");
+
+    // The bank: the amount goes to the main part only, and the total stops at 2 000 000 000.
+    CHECK(fx.t.Find("player.bankamount")->i == 0);
+    fx.t.Activate("player.bankadd");
+    CHECK(amount(cashB) == 52626 && amount(cashA) == 5983 && others());
+    CHECK(g_log.back() == "trainer: bank 48609 -> 58609");
+    put32(cashB, 0x18, 1949994017);  // total 1 950 000 000: 100 000 000 more would pass the limit
+    fx.t.Find("player.bankamount")->i = 4;
+    fx.t.Activate("player.bankadd");
+    CHECK(amount(cashB) == 1999994017 && amount(cashA) == 5983 && others());
+    CHECK(g_log.back() == "trainer: bank 1950000000 -> 2000000000");
+    fx.t.Find("player.bankamount")->i = 5;
+    fx.t.Activate("player.bankadd");
+    CHECK(amount(cashB) == 1999994017 && g_log.back() == "trainer: bank already 2000000000, the trainer stops at 2000000000");
+    put32(cashB, 0x18, 42626);
+    fx.t.Activate("player.bankadd");  // "up to 2 000 000 000 $"
+    CHECK(amount(cashB) == 1999994017 && g_log.back() == "trainer: bank 48609 -> 2000000000");
+    put32(cashB, 0x18, 42626);
+    put32(decoyDef, 0x08, 0x33D93B8Cu);  // two main parts: which one is the bank is no longer known
+    fx.t.Activate("player.bankadd");
+    CHECK(amount(cashB) == 42626 && amount(decoyCash) == 95000 && g_log.back() == "trainer: bank: account not found in the inventory");
+
     itemGroups.b[7] = 0x80;  // the carried item gone: nothing written anywhere
     fx.t.Activate("player.cashfill");
-    CHECK(g_log.back() == "trainer: cash: Jason's cash item not found in his inventory" && amount(elsewhere) == 15000);
+    CHECK(g_log.back() == "trainer: cash: no cash item for Jason (the game makes it once Jason carries money)");
+    CHECK(amount(elsewhere) == 15000 && amount(luciaCash) == 20000);
     fx.t.SetCashManager([] { return std::uintptr_t{0}; });
-    fx.t.Activate("player.cashfill");
-    CHECK(g_log.back() == "trainer: cash: Jason's cash item not found in his inventory");
+    fx.t.Activate("player.cashfill.lucia");
+    CHECK(g_log.back() == "trainer: cash: the game's inventory is not there yet");
+    fx.t.Activate("player.bankadd");
+    CHECK(g_log.back() == "trainer: cash: the game's inventory is not there yet");
 #endif
 }
 

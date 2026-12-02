@@ -155,11 +155,23 @@ inline std::uint32_t HashName32(std::string_view s) {
 // another inventory: his cash is the "currency_cash" item filed under the container whose slot is his tag.
 // Seen 2026-12-01: that item held the 10 $ on screen, another currency_cash item held 20 000 $ elsewhere.
 // The GUID differs between saves (…B0F6 on 2026-11-29, …B0F8 now), so it is not a key.
+// Lucia (inventory 0xC0000002) shares that item map; her cash is filed the same way under her own tag.
+//
+// The bank account, matched on 2026-12-02 against the balance the game showed (48 609 $ = 5 983 + 42 626): a
+// container of definition 0x33D93B8C, filed at slot 0xC83AE766 right under the root of that item map, holds parts
+// (slot 0x58DD14DA) that each hold one currency_cash item. The balance is their sum. The names behind these hashes
+// are not known. Writing the amount of the 0x33894998 part alone (42 626 -> 142 626, then 1 999 994 017) showed
+// the new balance in the game and kept it running.
 namespace cash {
 inline constexpr std::uint32_t kBuild = 1794606036u;
 inline constexpr std::uintptr_t kManagerRva = 0xA922BD8;
 inline constexpr std::uint32_t kJason = 0xC0000003u;
+inline constexpr std::uint32_t kLucia = 0xC0000002u;
 inline constexpr std::uint32_t kCap = 20000;  // the game's cap on cash carried
+inline constexpr std::uint32_t kBankDef = 0x33D93B8Cu, kBankMainPart = 0x33894998u;
+inline constexpr std::uint32_t kHolderSlot = 0xC83AE766u, kPartSlot = 0x58DD14DAu;
+// Kept under 2^31 - 1 so that money the game adds later cannot overflow a signed 32-bit sum.
+inline constexpr std::uint64_t kBankMax = 2000000000;
 
 template <class T>
 inline bool Read(std::uintptr_t at, T& out) { return at > 0xFFFF && guarded::Copy(&out, at, sizeof(T)); }
@@ -183,20 +195,22 @@ inline std::uintptr_t MapFind32(std::uintptr_t groups, std::uint32_t count, std:
     return 0;
 }
 
-// The amount field of inventory `id`'s carried cash, or 0. `manager` is the inventory manager.
-inline std::uintptr_t Carried(std::uintptr_t manager, std::uint32_t id = kJason) {
-    std::uint32_t invCount = 0, itemCount = 0, tag = 0;
+// Calls fn(item) for each currency_cash item in the item map of inventory `id` until fn returns true. `tag` gets
+// the inventory's tag before the first call. False when the inventory or its map cannot be read.
+template <class Fn>
+inline bool ForEachCash(std::uintptr_t manager, std::uint32_t id, std::uint32_t& tag, Fn fn) {
+    std::uint32_t invCount = 0, itemCount = 0;
     std::uint64_t invGroups = 0, items = 0, itemGroups = 0;
-    if (!Read(manager + 0x77C8, invCount) || !Read(manager + 0x77D0, invGroups)) return 0;
+    if (!Read(manager + 0x77C8, invCount) || !Read(manager + 0x77D0, invGroups)) return false;
     std::uintptr_t inv = MapFind32(static_cast<std::uintptr_t>(invGroups), invCount, 16, id, 8);
-    if (!inv || !Read(inv + 0x0C, tag) || !Read(inv + 0x10, items)) return 0;
+    if (!inv || !Read(inv + 0x0C, tag) || !Read(inv + 0x10, items)) return false;
     if (!Read(static_cast<std::uintptr_t>(items) + 0x60, itemCount) ||
         !Read(static_cast<std::uintptr_t>(items) + 0x68, itemGroups) || itemCount == 0 || itemCount > 4096)
-        return 0;
+        return false;
     const std::uint32_t name = HashName32("currency_cash"), category = HashName32("currency");
     std::uint8_t g[16 + 16 * 24];
     for (std::uint32_t i = 0; i < itemCount; ++i) {
-        if (!guarded::Copy(g, static_cast<std::uintptr_t>(itemGroups) + i * sizeof(g), sizeof(g))) return 0;
+        if (!guarded::Copy(g, static_cast<std::uintptr_t>(itemGroups) + i * sizeof(g), sizeof(g))) return false;
         for (int s = 0; s < 16; ++s) {
             if (g[s] & 0x80) continue;
             std::uint64_t item;
@@ -206,18 +220,65 @@ inline std::uintptr_t Carried(std::uintptr_t manager, std::uint32_t id = kJason)
             if (!Read(static_cast<std::uintptr_t>(item) + 0x38, def) || !Read(static_cast<std::uintptr_t>(def) + 0x08, defName) ||
                 !Read(static_cast<std::uintptr_t>(def) + 0x10, defCategory) || defName != name || defCategory != category)
                 continue;
-            std::uint64_t at = item;
-            for (int depth = 0; depth < 8; ++depth) {  // up the containers to the one filed under the tag
-                std::uint64_t parent = 0;
-                std::uint32_t slotHash = 0;
-                if (!Read(static_cast<std::uintptr_t>(at) + 0x30, parent) || !parent) break;
-                if (Read(static_cast<std::uintptr_t>(parent) + 0x40, slotHash) && slotHash == tag)
-                    return static_cast<std::uintptr_t>(item) + 0x18;
-                at = parent;
-            }
+            if (fn(static_cast<std::uintptr_t>(item))) return true;
         }
     }
-    return 0;
+    return true;
+}
+
+// The amount field of inventory `id`'s carried cash, or 0. `manager` is the inventory manager.
+inline std::uintptr_t Carried(std::uintptr_t manager, std::uint32_t id = kJason) {
+    std::uintptr_t found = 0;
+    std::uint32_t tag = 0;
+    ForEachCash(manager, id, tag, [&](std::uintptr_t item) {
+        std::uintptr_t at = item;
+        for (int depth = 0; depth < 8; ++depth) {  // up the containers to the one filed under the tag
+            std::uint64_t parent = 0;
+            std::uint32_t slotHash = 0;
+            if (!Read(at + 0x30, parent) || !parent) break;
+            if (Read(static_cast<std::uintptr_t>(parent) + 0x40, slotHash) && slotHash == tag) {
+                found = item + 0x18;
+                return true;
+            }
+            at = static_cast<std::uintptr_t>(parent);
+        }
+        return false;
+    });
+    return found;
+}
+
+// The bank account: the sum of its parts, and the amount field of its main part (0 unless exactly one).
+struct Bank {
+    std::uint64_t total = 0;
+    int parts = 0;
+    std::uintptr_t main = 0;
+};
+inline Bank FindBank(std::uintptr_t manager) {
+    Bank b;
+    int mains = 0;
+    std::uint32_t tag = 0;
+    ForEachCash(manager, kJason, tag, [&](std::uintptr_t item) {
+        std::uint64_t part = 0, holder = 0, root = 0, above = 1, partDef = 0, holderDef = 0, amount = 0;
+        std::uint32_t partSlot = 0, holderSlot = 0, partName = 0, holderName = 0;
+        // item <- part (slot kPartSlot) <- holder (definition kBankDef, slot kHolderSlot) <- root of the map
+        if (!Read(item + 0x30, part) || !part || !Read(static_cast<std::uintptr_t>(part) + 0x30, holder) || !holder ||
+            !Read(static_cast<std::uintptr_t>(holder) + 0x30, root) || !root ||
+            !Read(static_cast<std::uintptr_t>(root) + 0x30, above) || above != 0)
+            return false;
+        if (!Read(static_cast<std::uintptr_t>(holder) + 0x38, holderDef) ||
+            !Read(static_cast<std::uintptr_t>(holderDef) + 0x08, holderName) || holderName != kBankDef ||
+            !Read(static_cast<std::uintptr_t>(holder) + 0x40, holderSlot) || holderSlot != kHolderSlot ||
+            !Read(static_cast<std::uintptr_t>(part) + 0x40, partSlot) || partSlot != kPartSlot ||
+            !Read(static_cast<std::uintptr_t>(part) + 0x38, partDef) ||
+            !Read(static_cast<std::uintptr_t>(partDef) + 0x08, partName) || !Read(item + 0x18, amount))
+            return false;
+        b.total += amount;
+        ++b.parts;
+        if (partName == kBankMainPart) b.main = item + 0x18, ++mains;
+        return false;
+    });
+    if (mains != 1) b.main = 0;
+    return b;
 }
 
 // Base of the title image (the mapped exe whose PE timestamp is `build`), or 0.
@@ -571,6 +632,22 @@ public:
     void SetPin(PinFn pin, UnpinFn unpin) { pinScript_ = std::move(pin); unpinScript_ = std::move(unpin); }
     // Where the cash button finds the inventory manager (default: the title image, see trainer::cash).
     void SetCashManager(std::function<std::uintptr_t()> m) { cashManager_ = std::move(m); }
+    // The game's inventory manager, or 0 (logged) when the build is not the one read.
+    std::uintptr_t CashManager() {
+        std::uint64_t m = 0;
+        if (cashManager_) {
+            m = cashManager_();
+        } else {
+            std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
+            std::uintptr_t image = build == cash::kBuild ? cash::GameImage(build) : 0;
+            if (!image || !cash::Read(image + cash::kManagerRva, m)) {
+                Log("trainer: cash: game build " + std::to_string(build) + " not supported or image not found");
+                return 0;
+            }
+        }
+        if (!m) Log("trainer: cash: the game's inventory is not there yet");
+        return static_cast<std::uintptr_t>(m);
+    }
     void SetCamEngine(fpcam::Engine e) { cam_ = std::move(e); }
     int FirstPersonCamera() const { return fp_.cam; }
 
@@ -733,7 +810,7 @@ public:
                                      "player.nogravity", "player.entitygravity", "player.nocollision"}},
             {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.sweat", "player.clean", "player.extinguish"}},
             {C::Player, "Story", {"player.bringsecond", "player.stoptasks"}},
-            {C::Player, "Money", {"player.cashfill"}},
+            {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.bankamount", "player.bankadd"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
             {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.givecount", "weapon.give",
@@ -1888,28 +1965,44 @@ private:
         Float(C::Player, "player.regen", "Health recharge multiplier", {"SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER", "GET_PLAYER_INDEX"},
               1.0f, 0.0f, 20.0f, 0.5f,
               [](Ctx&, Feature& f) { A::SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER(A::GET_PLAYER_INDEX(), f.f); });
-        // Jason's cash is an inventory item (see trainer::cash). Writing its amount field alone kept purchases
-        // working (2026-11-29, 18:34); writing other copies too had broken them.
-        Action(C::Player, "player.cashfill", "Cash: fill up to 20 000 $ (Jason)", {}, [this](Ctx&, Feature&) {
-            std::uintptr_t manager = 0;
-            if (cashManager_) {
-                manager = cashManager_();
-            } else {
-                std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
-                std::uintptr_t image = build == cash::kBuild ? cash::GameImage(build) : 0;
-                std::uint64_t m = 0;
-                if (!image || !cash::Read(image + cash::kManagerRva, m)) {
-                    Log("trainer: cash: game build " + std::to_string(build) + " not supported or image not found");
+        // Cash is an inventory item (see trainer::cash). Writing its amount field alone kept purchases working
+        // (2026-11-29, 18:34); writing other copies too had broken them.
+        auto fillCash = [this](std::uint32_t inventory, std::string who) {
+            return [this, inventory, who](Ctx&, Feature&) {
+                std::uintptr_t manager = CashManager();
+                if (!manager) return;
+                std::uintptr_t at = cash::Carried(manager, inventory);
+                std::uint32_t before = 0;
+                if (!at || !cash::Read(at, before)) {
+                    Log("trainer: cash: no cash item for " + who + " (the game makes it once " + who + " carries money)");
                     return;
                 }
-                manager = static_cast<std::uintptr_t>(m);
+                if (before >= cash::kCap) { Log("trainer: " + who + "'s cash already " + std::to_string(before) + ", the cap is 20000"); return; }
+                if (!guarded::Store32(at, cash::kCap)) { Log("trainer: cash: write refused"); return; }
+                Log("trainer: " + who + "'s cash " + std::to_string(before) + " -> 20000");
+            };
+        };
+        Action(C::Player, "player.cashfill", "Cash: fill up to 20 000 $ (Jason)", {}, fillCash(cash::kJason, "Jason"));
+        Action(C::Player, "player.cashfill.lucia", "Cash: fill up to 20 000 $ (Lucia)", {}, fillCash(cash::kLucia, "Lucia"));
+        // The bank has no cap seen so far; the trainer stops at cash::kBankMax. Only the main part is written.
+        ChoiceList(C::Player, "player.bankamount", "Bank: amount to add", {},
+                   {"10 000 $", "100 000 $", "1 000 000 $", "10 000 000 $", "100 000 000 $", "Up to 2 000 000 000 $"},
+                   [](Ctx&, Feature&) {});
+        Action(C::Player, "player.bankadd", "Bank: add the amount", {}, [this](Ctx&, Feature&) {
+            static constexpr std::uint64_t kAmounts[] = {10000, 100000, 1000000, 10000000, 100000000, cash::kBankMax};
+            std::uintptr_t manager = CashManager();
+            if (!manager) return;
+            cash::Bank bank = cash::FindBank(manager);
+            std::uint64_t before = 0;
+            if (!bank.main || !cash::Read(bank.main, before)) { Log("trainer: bank: account not found in the inventory"); return; }
+            if (bank.total >= cash::kBankMax) {
+                Log("trainer: bank already " + std::to_string(bank.total) + ", the trainer stops at 2000000000");
+                return;
             }
-            std::uintptr_t at = cash::Carried(manager);
-            std::uint32_t before = 0;
-            if (!at || !cash::Read(at, before)) { Log("trainer: cash: Jason's cash item not found in his inventory"); return; }
-            if (before >= cash::kCap) { Log("trainer: cash already " + std::to_string(before) + ", the cap is 20000"); return; }
-            if (!guarded::Store32(at, cash::kCap)) { Log("trainer: cash: write refused"); return; }
-            Log("trainer: cash " + std::to_string(before) + " -> 20000");
+            int choice = std::clamp(Find("player.bankamount")->i, 0, static_cast<int>(std::size(kAmounts)) - 1);
+            std::uint64_t add = std::min(kAmounts[choice], cash::kBankMax - bank.total);
+            if (!guarded::Store32(bank.main, static_cast<std::uint32_t>(before + add))) { Log("trainer: bank: write refused"); return; }
+            Log("trainer: bank " + std::to_string(bank.total) + " -> " + std::to_string(bank.total + add));
         });
         // The fog id (the native's Hash) is not known: one candidate per press, the log says which was used.
         ChoiceList(C::World, "world.fowid", "Map reveal: fog id to try", {}, {"0", "current character", "jason", "lucia"},
