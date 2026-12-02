@@ -346,6 +346,8 @@ struct Settings {
     bool runBlocked = false;         // run features marked blocked anyway: for tests and for retrying them in a run, not in the menu
     bool getIn = true;               // Vehicles: seat the player in a vehicle once it has spawned
     bool keepPrevious = false;       // Vehicles: a new cheat vehicle does not remove the last one
+    float menuSize = 1.0f;           // Settings > Menu size: the menu drawn this many times as large (0.6 to 1.6),
+                                     // kept in shvi\trainer_settings.txt
 };
 
 class Trainer {
@@ -644,7 +646,7 @@ public:
             std::snprintf(count, sizeof(count), "%d/%d", usable, total);
             menu.Root().Submenu(kTitles[c], *pages[c]).Tag(count, kTagCount).Hint(kHints[c]);
         }
-        menu.Root().Submenu("Settings", set).Hint("Re-apply interval, status line");
+        menu.Root().Submenu("Settings", set).Hint("Menu size, re-apply interval, status line");
         for (int c = 0; c < static_cast<int>(Category::Count); ++c)
         for (const auto& entry : Ordered(static_cast<Category>(c))) {
             Page& p = *pages[c];
@@ -662,7 +664,9 @@ public:
             if (!tag.empty()) p.Tag(tag, TagColor(f));
             p.Hint(Hint(f)).Dim(!Usable(f));
         }
-        set.Int("Re-apply interval (ms)", &settings.reapplyMs, 100, 5000, 50)
+        set.Float("Menu size", &settings.menuSize, kMenuSizeMin, kMenuSizeMax, 0.1f, 1, [this] { SaveSettings(); })
+            .Hint("0.6 to 1.6 times the normal size. Kept for the next sessions.")
+            .Int("Re-apply interval (ms)", &settings.reapplyMs, 100, 5000, 50)
             .Hint("How often held toggles are applied again")
             .Toggle("Status line", &settings.showStatus)
             .Hint("Position, heading and speed at the top left")
@@ -1091,6 +1095,7 @@ private:
     SeatWatch seat_;
     std::vector<Fav> favs_;
     std::string favFile_;
+    std::string settingsFile_;
     shvi::ui::Page* favPage_ = nullptr;  // in the current menu (BuildMenu sets it)
     bool favDirty_ = false;
 
@@ -1098,6 +1103,28 @@ public:
     void SetFavoritesFile(std::string path) {
         favFile_ = std::move(path);
         LoadFavorites();
+    }
+    // Settings kept between sessions (shvi\trainer_settings.txt), one "name value" a line: for now the
+    // menu size, in percent so that no locale's decimal comma gets in the way.
+    static constexpr float kMenuSizeMin = 0.6f, kMenuSizeMax = 1.6f;
+    void SetSettingsFile(std::string path) {
+        settingsFile_ = std::move(path);
+        std::FILE* f = settingsFile_.empty() ? nullptr : std::fopen(settingsFile_.c_str(), "r");
+        if (!f) return;
+        char line[128];
+        while (std::fgets(line, sizeof(line), f)) {
+            int pct = 0;
+            if (std::sscanf(line, "menu_size_percent %d", &pct) == 1 && pct >= 60 && pct <= 160)
+                settings.menuSize = static_cast<float>(pct) / 100.0f;
+        }
+        std::fclose(f);
+    }
+    void SaveSettings() const {
+        if (settingsFile_.empty()) return;
+        std::FILE* f = std::fopen(settingsFile_.c_str(), "w");
+        if (!f) return;
+        std::fprintf(f, "# FRO Trainer settings\nmenu_size_percent %d\n", static_cast<int>(settings.menuSize * 100.0f + 0.5f));
+        std::fclose(f);
     }
     std::size_t FavoriteCount() const { return favs_.size(); }
     bool IsFavorite(ModelKey key) const {

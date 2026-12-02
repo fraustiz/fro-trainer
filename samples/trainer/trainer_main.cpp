@@ -216,6 +216,8 @@ void ScriptMain(void*) {
         style = ui::Style{};
         style.maxVisible = 16;
     }
+    ui::Style drawn = style;  // `style` at the menu size of the settings
+    float drawnSize = 1.0f;
     vi::EngineBackend backend;
     XPad xpad;
     ui::PadInput padInput;
@@ -240,6 +242,7 @@ void ScriptMain(void*) {
         t.SetModelList(models);
         t.SetModelFile(shviDir + "trainer_models.txt");
         t.SetFavoritesFile(shviDir + "trainer_favorites.txt");
+        t.SetSettingsFile(shviDir + "trainer_settings.txt");
     }
 
 #if defined(_WIN32)
@@ -387,7 +390,11 @@ void ScriptMain(void*) {
             backend.Draw(edge);
             backend.Draw(d);
         }
-        ui::Submit(backend, menu->Layout(style));
+        if (t.settings.menuSize != drawnSize) {  // Settings > Menu size
+            drawnSize = t.settings.menuSize;
+            drawn = ui::Scaled(style, drawnSize);
+        }
+        ui::Submit(backend, menu->Layout(drawn));
         wait(0);
     }
 }

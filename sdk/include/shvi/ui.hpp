@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -223,6 +224,37 @@ inline Style BannerStyle(std::string name, Color accent = {47, 212, 107, 255}, C
     s.switchOn = accent;
     s.switchOff = {154, 154, 154, 255};
     s.dimValues = true;
+    return s;
+}
+
+// `s` drawn `k` times as large (0.5 to 2; FRO Trainer's Settings > Menu size). Every size, gap and text
+// scale grows by `k` from the menu's top corner: the left one, or the right one for a menu on the right
+// half (the classic look), so the menu stays where it was. Larger, it shows fewer rows to stay on screen.
+inline Style Scaled(Style s, float k) {
+    if (!(k > 0.0f)) k = 1.0f;  // NaN, zero or negative
+    k = std::clamp(k, 0.5f, 2.0f);
+    if (k > 1.0f) {
+        // The rows that still fit above 98% of the screen's height. Besides the rows the menu has its
+        // header, then the Vi look one line of "k / n" and hint, the others a stripe, a sub-header, a
+        // footer and about two rows' height for the hint box under the list.
+        const float fixed = s.look == Style::Look::Vi
+                                ? s.headerHeight + s.itemHeight
+                                : s.headerHeight + s.accentHeight + s.subHeight + s.footerHeight + 2.0f * s.itemHeight;
+        const float room = (0.98f - s.y) / k - fixed;
+        const int fit = s.itemHeight > 0.0f ? static_cast<int>(room / s.itemHeight) : s.maxVisible;
+        s.maxVisible = std::clamp(fit, 3, std::max(3, s.maxVisible));
+    }
+    const float x0 = s.x, right = s.x + s.width;
+    const bool rightSide = s.x + s.width * 0.5f > 0.5f;
+    for (float* v : {&s.width, &s.headerHeight, &s.subHeight, &s.itemHeight, &s.footerHeight, &s.accentHeight, &s.padX,
+                     &s.titleScale, &s.subScale, &s.itemScale, &s.tagScale, &s.hintScale, &s.bannerEdge, &s.selectedEdge,
+                     &s.separatorHeight, &s.panelFade, &s.tabHeight, &s.tabPad, &s.tabGap, &s.tabSkew, &s.tabScale,
+                     &s.sectionScale, &s.valueInset, &s.switchW, &s.switchH, &s.switchGap, &s.sliderW, &s.sliderH, &s.numberW,
+                     &s.arrowGap, &s.countGap, &s.scrollGap, &s.scrollWidth, &s.counterGap, &s.counterScale})
+        *v *= k;
+    if (rightSide) s.x = right - s.width;
+    s.tabY = s.y + (s.tabY - s.y) * k;                   // the tabs keep their place under the title
+    s.panelWidth = x0 + (s.panelWidth - x0) * k;         // the Vi panel still covers the rows
     return s;
 }
 

@@ -585,6 +585,56 @@ TEST(ui_search_page_filters_by_typed_words) {
     CHECK(ValueText(cars.Items()[1]) == "Bravado");  // a button shows its detail on the right
 }
 
+TEST(ui_scaled_style_grows_from_its_corner_and_stays_on_screen) {
+    using namespace shvi::ui;
+    auto about = [](float a, float b) { return a - b < 1e-5f && b - a < 1e-5f; };
+    static bool flag = false;
+    static float size = 1.0f;
+    Menu m("FRO TRAINER");
+    Page& p = m.AddPage("Long page");
+    m.Root().Submenu("Long page", p).Hint("a page");
+    p.Section("Rows");
+    for (int i = 0; i < 30; ++i) p.Toggle("Row " + std::to_string(i), &flag).Hint("What this row does, in one line");
+    p.Float("Menu size", &size, 0.6f, 1.6f, 0.1f, 1);
+    m.SetOpen(true);
+    m.Handle(Action::Select);
+    Style classic;
+    classic.maxVisible = 16;
+    const Style looks[] = {ViStyle(), BannerStyle("FRO TRAINER"), classic};
+    for (const Style& base : looks) {
+        const Style same = Scaled(base, 1.0f);
+        CHECK(same.x == base.x && same.y == base.y && same.width == base.width && same.itemHeight == base.itemHeight &&
+              same.itemScale == base.itemScale && same.maxVisible == base.maxVisible && same.tabY == base.tabY);
+        for (int tenth = 6; tenth <= 16; ++tenth) {
+            const float k = static_cast<float>(tenth) / 10.0f;
+            const Style s = Scaled(base, k);
+            CHECK(about(s.itemHeight, base.itemHeight * k) && about(s.itemScale, base.itemScale * k) && about(s.width, base.width * k));
+            CHECK(s.y == base.y);
+            CHECK(base.x < 0.5f ? s.x == base.x : about(s.x + s.width, base.x + base.width));  // the corner stays
+            bool onScreen = true;
+            for (int at : {1, 30}) {  // the top of the page, then its last rows
+                while (m.Cursor() < at) m.Handle(Action::Down);
+                while (m.Cursor() > at) m.Handle(Action::Up);
+                for (const DrawCmd& d : m.Layout(s)) {
+                    const float h = d.kind == DrawCmd::Rect ? d.h : d.scale * s.textHeight;
+                    const float w = d.kind == DrawCmd::Rect ? d.w : 0.0f;
+                    if (d.x < -1e-4f || d.y < -1e-4f || d.x + w > 1.0001f || d.y + h > 1.0001f) {
+                        if (onScreen)
+                            std::printf("  off screen at size %.1f, look %d: %s x=%.3f y=%.3f w=%.3f h=%.3f '%s'\n", k,
+                                        static_cast<int>(&base - looks), d.kind == DrawCmd::Rect ? "rect" : "text", d.x, d.y, w, h,
+                                        d.text.c_str());
+                        onScreen = false;
+                    }
+                }
+            }
+            CHECK(onScreen);
+        }
+        CHECK(Scaled(base, 1.6f).maxVisible < base.maxVisible && Scaled(base, 0.6f).maxVisible == base.maxVisible);
+    }
+    const Style bad = Scaled(ViStyle(), 0.0f);  // nonsense sizes draw the normal menu
+    CHECK(bad.itemHeight == ViStyle().itemHeight);
+}
+
 TEST(ui_pad_opens_with_rb_left_and_repeats_held_dpad) {
     using namespace shvi::ui;
     PadInput p;

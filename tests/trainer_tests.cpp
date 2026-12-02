@@ -455,6 +455,44 @@ void TestMenuBuilds() {
     CHECK(fx.t.Find("player.god")->on && Count("SET_ENTITY_INVINCIBLE") == 1);
 }
 
+void TestMenuSizeIsKept() {
+    // Settings > Menu size: Right makes it 1.1, the file keeps it, a new session reads it back
+    const std::string file = (std::filesystem::temp_directory_path() / "fro_trainer_settings_test.txt").string();
+    std::remove(file.c_str());
+    Fixture fx;
+    fx.t.SetSettingsFile(file);
+    CHECK(fx.t.settings.menuSize == 1.0f);
+    shvi::ui::Menu menu("FRO TRAINER");
+    fx.t.BuildMenu(menu);
+    menu.SetOpen(true);
+    const auto& root = menu.Root().Items();
+    int at = -1;
+    for (std::size_t i = 0; i < root.size(); ++i)
+        if (root[i].label == "Settings") at = static_cast<int>(i);
+    CHECK(at > 0);
+    while (menu.Cursor() < at) menu.Handle(shvi::ui::Action::Down);
+    menu.Handle(shvi::ui::Action::Select);
+    CHECK(menu.Current().Items()[0].label == "Menu size" && menu.Cursor() == 0);
+    menu.Handle(shvi::ui::Action::Right);
+    CHECK(fx.t.settings.menuSize > 1.09f && fx.t.settings.menuSize < 1.11f);
+    {
+        trainer::Trainer reloaded;
+        reloaded.SetSettingsFile(file);
+        CHECK(reloaded.settings.menuSize > 1.09f && reloaded.settings.menuSize < 1.11f);
+    }
+    for (int i = 0; i < 20; ++i) menu.Handle(shvi::ui::Action::Left);  // stops at the smallest size
+    CHECK(fx.t.settings.menuSize > 0.59f && fx.t.settings.menuSize < 0.61f);
+    {
+        std::FILE* f = std::fopen(file.c_str(), "w");  // a value out of range is ignored
+        std::fputs("menu_size_percent 500\n", f);
+        std::fclose(f);
+        trainer::Trainer reloaded;
+        reloaded.SetSettingsFile(file);
+        CHECK(reloaded.settings.menuSize == 1.0f);
+    }
+    std::remove(file.c_str());
+}
+
 void TestVehicleCatalogPages() {
     // a one-model catalog (a plane): All vehicles and Planes, each searchable, Enter spawns it
     Fixture fx;
@@ -851,6 +889,7 @@ int main() {
     TestPedCashBlocked();
     TestCashFindsJasonsCarriedItem();
     TestMenuBuilds();
+    TestMenuSizeIsKept();
     TestVehicleCatalogPages();
     TestStatusLine();
     TestSetWantedAndVitals();
