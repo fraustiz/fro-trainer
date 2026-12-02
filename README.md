@@ -16,6 +16,15 @@ de modpapi**. Ce dépôt contient son ScriptHook (premier commit, importé tel q
   est en tête de Vehicles. Ils sont gardés dans `shvi\trainer_favorites.txt`.
 - **Options d'apparition** : monter au volant du véhicule qui vient d'apparaître, et garder le véhicule précédent
   (ScriptHook marque la dernière voiture de triche comme déjà retirée, comme le jeu le fait lui-même).
+  Il faut au moins 3 s entre deux apparitions. Si l'on est déjà dans un véhicule, on y reste et le nouveau
+  apparaît à côté.
+- **Argent** (Player > Money) : le liquide de Jason ou de Lucia monte à 20 000 $, le plafond du jeu. Le trainer
+  retrouve l'argent dans l'inventaire du jeu et n'écrit que son montant. À 0 $, le jeu supprime l'objet argent :
+  il faut d'abord retirer un peu au distributeur.
+- **Banque** : le compte courant BuckMe se remplit jusqu'au plafond du niveau choisi (15 000, 100 000, 500 000
+  ou 2 000 000 $, le plus bas par défaut ; le niveau se lit dans l'appli BuckMe). Au-dessus de ce plafond, le jeu
+  refuse de payer avec le compte (achats comme retraits), donc le trainer ne le dépasse jamais.
+- **Taille du menu** réglable dans Settings, gardée dans `shvi\trainer_settings.txt`.
 - **Manette** (XInput) : RB + croix gauche ouvre le menu, la croix navigue, A valide, B revient.
 - **Fonctions expérimentales actives d'office**, avec leur badge `EXP` (plus d'interrupteur dans Settings).
 - **Mise à jour depuis le menu** : la ligne « FRO Trainer update » interroge les versions publiées de ce dépôt.
