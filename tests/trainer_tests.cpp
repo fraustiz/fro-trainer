@@ -734,7 +734,7 @@ void TestVehicleCatalogPages() {
     CHECK(Count("SET_PED_INTO_VEHICLE") == 1);
 
     // From a vehicle the cheat is always asked to keep its last one (it would remove it with the player in
-    // it); the new vehicle is entered once it has had time to appear
+    // it), and the player is not moved into the new one (that stopped the game): it is left next to them
     fx.t.settings.keepPrevious = false;
     fx.t.settings.getIn = true;
     fx.Frame(3100);
@@ -750,8 +750,14 @@ void TestVehicleCatalogPages() {
     g_vehicles = {kVeh, shvi_entity_ref{0x5555, 0x6666}, fresh};
     fx.Frame(200);
     fx.Frame(700);
-    CHECK(Count("SET_PED_INTO_VEHICLE") == 2 && Last("SET_PED_INTO_VEHICLE")->args[2] == fresh.lo);
-    // a vehicle that vanished before then is not entered
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 1);
+    CHECK(g_log.back() == "trainer: you are in a vehicle, so the new one is left next to you (get in with the game's button)");
+    // "Enter nearest vehicle" does not move the player out of one vehicle into another either
+    CHECK(fx.t.Find("veh.warpnearest")->available);
+    fx.t.Activate("veh.warpnearest");
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 1 && g_log.back() == "trainer: get out of this vehicle first");
+    // on foot, a vehicle that vanished before then is not entered
+    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
     fx.Frame(3100);
     menu.Handle(Action::Select);
     const shvi_entity_ref gone{0x9999, 0xAAAA};
@@ -759,9 +765,8 @@ void TestVehicleCatalogPages() {
     fx.Frame(200);
     g_results[H("DOES_ENTITY_EXIST")] = {0};
     fx.Frame(700);
-    CHECK(Count("SET_PED_INTO_VEHICLE") == 2 && g_log.back() == "trainer: the spawned vehicle is gone; not seated");
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 1 && g_log.back() == "trainer: the spawned vehicle is gone; not seated");
     g_results[H("DOES_ENTITY_EXIST")] = {1};
-    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
     fx.Frame();
 
     // Right again removes it

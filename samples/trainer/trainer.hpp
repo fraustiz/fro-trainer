@@ -1120,7 +1120,8 @@ private:
                                                                               : "By make. Type to search.");
         }
         page.Section("Spawning");
-        page.Toggle("Get in after spawning", &settings.getIn).Hint("Puts you in the driver's seat once the vehicle appears.");
+        page.Toggle("Get in after spawning", &settings.getIn)
+            .Hint("Puts you in the driver's seat once the vehicle appears. From another vehicle, it is left next to you.");
         page.Toggle("Keep the previous vehicle", &settings.keepPrevious)
             .Hint("A new vehicle no longer removes the last one. The one you sit in is always kept. Too many can stop new ones appearing.");
     }
@@ -1245,6 +1246,13 @@ private:
                 return;
             }
             if (ctx_.inVehicle && Same(ctx_.veh, seat_.found)) return;  // already in it
+            // Never from one vehicle into another: 4 of 19 such moves stopped the game (30/11 to 02/12), against
+            // 1 of 16 from on foot. The 02/12 14:48 dump shows the player character's own animation tree with an
+            // empty part a second after the move. The game's own button gets the player across instead.
+            if (ctx_.inVehicle) {
+                Log("trainer: you are in a vehicle, so the new one is left next to you (get in with the game's button)");
+                return;
+            }
             A::SET_PED_INTO_VEHICLE(ctx_.ped, seat_.found, -1);
             Log("trainer: seated in the spawned vehicle");
             return;
@@ -2178,7 +2186,11 @@ private:
             for (int t = 0; t < 8; ++t) A::SET_VEHICLE_TYRE_BURST(c.veh, t, true, 1000.0f);
         });
         Action(C::Vehicle, "veh.warpnearest", "Enter nearest vehicle", {"SET_PED_INTO_VEHICLE", "GET_ENTITY_COORDS"},
-               [](Ctx& c, Feature&) {
+               [this](Ctx& c, Feature&) {
+                   if (c.inVehicle) {  // see StepSeat: moving from one vehicle into another stopped the game
+                       Log("trainer: get out of this vehicle first");
+                       return;
+                   }
                    auto v = Nearby(c, SHVI_ENTITY_VEHICLE, 80.0f, true);
                    if (!v.empty()) A::SET_PED_INTO_VEHICLE(c.ped, v.front(), -1);
                });
