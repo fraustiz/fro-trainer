@@ -1122,7 +1122,7 @@ private:
         page.Section("Spawning");
         page.Toggle("Get in after spawning", &settings.getIn).Hint("Puts you in the driver's seat once the vehicle appears.");
         page.Toggle("Keep the previous vehicle", &settings.keepPrevious)
-            .Hint("A new vehicle no longer removes the last one. Too many at once can stop new ones from appearing.");
+            .Hint("A new vehicle no longer removes the last one. The one you sit in is always kept. Too many can stop new ones appearing.");
     }
     template <class Keep>
     void FillVehicles(shvi::ui::Page& page, Keep keep, bool showKind) {
@@ -1220,7 +1220,11 @@ private:
         ModelKey key = 0;
         std::uint32_t since = 0, lastLook = 0;
         std::vector<Ref> before;
+        Ref found{};                // the new vehicle, once it shows up
+        std::uint32_t foundAt = 0;
     };
+    // The new vehicle is left this long after it shows up before the player is put in it.
+    static constexpr std::uint32_t kSeatSettleMs = 600;
     void StartSeat(ModelKey key) {
         seat_ = {};
         seat_.key = key;
@@ -1233,6 +1237,18 @@ private:
     void StepSeat(std::uint32_t now) {
         if (!seat_.active || now - seat_.lastLook < 100) return;
         seat_.lastLook = now;
+        if (Valid(seat_.found)) {
+            if (now - seat_.foundAt < kSeatSettleMs) return;
+            seat_.active = false;
+            if (exists_("DOES_ENTITY_EXIST") && !A::DOES_ENTITY_EXIST(seat_.found)) {
+                Log("trainer: the spawned vehicle is gone; not seated");
+                return;
+            }
+            if (ctx_.inVehicle && Same(ctx_.veh, seat_.found)) return;  // already in it
+            A::SET_PED_INTO_VEHICLE(ctx_.ped, seat_.found, -1);
+            Log("trainer: seated in the spawned vehicle");
+            return;
+        }
         if (now - seat_.since > 5000) {
             seat_.active = false;
             Log("trainer: the spawned vehicle did not show up near the player; not seated");
@@ -1243,9 +1259,8 @@ private:
             bool old = false;
             for (const Ref& b : seat_.before) old = old || Same(b, v);
             if (old) continue;
-            A::SET_PED_INTO_VEHICLE(ctx_.ped, v, -1);
-            seat_.active = false;
-            Log("trainer: seated in the spawned vehicle");
+            seat_.found = v;
+            seat_.foundAt = now;
             return;
         }
     }
@@ -1442,11 +1457,17 @@ private:
     void CheatVehicle(ModelKey model) {
         if (!model) { Log("trainer: no model selected"); return; }
         if (!SpawnAllowed()) return;
-        const std::int32_t flags = settings.keepPrevious ? 1 : 0;
+        // In a vehicle, the cheat is always asked to keep its last vehicle. Without that it removes it at once,
+        // with the player in it, and the game crashed 3 times in 10 such spawns (30/11 to 02/12, each time on the
+        // second spawn in a row from a vehicle, just after the player was put in the new one). The vehicle left
+        // behind is the game's to clear, like any parked one.
+        const bool riding = ctx_.inVehicle && !settings.keepPrevious;
+        const std::int32_t flags = settings.keepPrevious || riding ? 1 : 0;
         const std::uint64_t queued = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_CHEAT_SPAWN_VEHICLE"), model, flags);
-        char m[112];
-        std::snprintf(m, sizeof(m), "trainer: vehicle 0x%016llX %s", static_cast<unsigned long long>(model),
-                      (queued & 0xFFFFFFFF) ? "asked of the game's vehicle cheat" : "not spawned (cheat spawn unavailable)");
+        char m[160];
+        std::snprintf(m, sizeof(m), "trainer: vehicle 0x%016llX %s%s", static_cast<unsigned long long>(model),
+                      (queued & 0xFFFFFFFF) ? "asked of the game's vehicle cheat" : "not spawned (cheat spawn unavailable)",
+                      riding ? " (the vehicle you are in is kept)" : "");
         Log(m);
         if ((queued & 0xFFFFFFFF) && settings.getIn) StartSeat(model);
     }

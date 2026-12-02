@@ -701,7 +701,12 @@ void TestVehicleCatalogPages() {
     fx.Frame(200);
     CHECK(Count("SET_PED_INTO_VEHICLE") == 0);  // nothing new yet
     g_vehicles = {kVeh};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
     fx.Frame(200);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 0);  // there, but left to finish appearing
+    fx.Frame(300);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 0);
+    fx.Frame(400);  // 700 ms after it showed up
     CHECK(Count("SET_PED_INTO_VEHICLE") == 1 && Last("SET_PED_INTO_VEHICLE")->args[2] == kVeh.lo);
     fx.Frame(200);
     CHECK(Count("SET_PED_INTO_VEHICLE") == 1);  // once
@@ -720,6 +725,37 @@ void TestVehicleCatalogPages() {
     g_vehicles = {kVeh, shvi_entity_ref{0x5555, 0x6666}};
     fx.Frame(200);
     CHECK(Count("SET_PED_INTO_VEHICLE") == 1);
+
+    // From a vehicle the cheat is always asked to keep its last one (it would remove it with the player in
+    // it); the new vehicle is entered once it has had time to appear
+    fx.t.settings.keepPrevious = false;
+    fx.t.settings.getIn = true;
+    fx.Frame(3100);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    menu.Handle(Action::Select);
+    CHECK(Count("VI_CHEAT_SPAWN_VEHICLE") == 3);
+    CHECK(Last("VI_CHEAT_SPAWN_VEHICLE")->args == (std::vector<std::uint64_t>{key, 1}));
+    bool keptLogged = false;
+    for (const std::string& l : g_log) keptLogged = keptLogged || l.find("(the vehicle you are in is kept)") != std::string::npos;
+    CHECK(keptLogged);
+    const shvi_entity_ref fresh{0x7777, 0x8888};
+    g_vehicles = {kVeh, shvi_entity_ref{0x5555, 0x6666}, fresh};
+    fx.Frame(200);
+    fx.Frame(700);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 2 && Last("SET_PED_INTO_VEHICLE")->args[2] == fresh.lo);
+    // a vehicle that vanished before then is not entered
+    fx.Frame(3100);
+    menu.Handle(Action::Select);
+    const shvi_entity_ref gone{0x9999, 0xAAAA};
+    g_vehicles = {kVeh, shvi_entity_ref{0x5555, 0x6666}, fresh, gone};
+    fx.Frame(200);
+    g_results[H("DOES_ENTITY_EXIST")] = {0};
+    fx.Frame(700);
+    CHECK(Count("SET_PED_INTO_VEHICLE") == 2 && g_log.back() == "trainer: the spawned vehicle is gone; not seated");
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
+    fx.Frame();
 
     // Right again removes it
     menu.Handle(Action::Right);
