@@ -455,6 +455,126 @@ void TestMenuBuilds() {
     CHECK(fx.t.Find("player.god")->on && Count("SET_ENTITY_INVINCIBLE") == 1);
 }
 
+void TestFirstPerson() {
+    // A fake camera director: what the feature asks of the game's own camera functions.
+    struct Director {
+        std::string problem;
+        int state = 3;  // off
+        int next = 7;   // the handle the next camera gets
+        std::vector<std::string> log;
+    };
+    auto d = std::make_shared<Director>();
+    trainer::fpcam::Engine e;
+    e.problem = [d] { return d->problem; };
+    e.create = [d](std::uint32_t meta) {
+        d->log.push_back("create " + std::to_string(meta));
+        return d->next;
+    };
+    e.destroy = [d](int h) { d->log.push_back("destroy " + std::to_string(h)); };
+    e.render = [d](bool on) {
+        d->log.push_back(on ? "render on" : "render off");
+        d->state = on ? 1 : 3;
+    };
+    e.state = [d] { return d->state; };
+    Fixture fx;
+    fx.t.SetCamEngine(e);
+    g_results[H("DOES_CAM_EXIST")] = {1};
+    g_results[H("IS_CAM_RENDERING")] = {1};
+    g_results[H("GET_GAMEPLAY_CAM_ROT")] = {PackXY(-10.0f, 0.0f), F(90.0f)};
+    const std::uint64_t cam = 7;
+
+    // on: one camera from DEFAULT_SCRIPTED_CAMERA, set up, attached at the eyes, made active, shown
+    fx.t.Set("misc.firstperson", true);
+    CHECK(fx.t.Find("misc.firstperson")->on && fx.t.FirstPersonCamera() == 7);
+    CHECK(d->log == std::vector<std::string>({"create " + std::to_string(0x019286A9u), "render on"}));
+    const Call* c = Last("ATTACH_CAM_TO_ENTITY");
+    CHECK(c && c->args.size() == 6 && c->args[0] == cam && c->args[1] == kPed.lo && c->args[2] == kPed.hi);
+    CHECK(c && c->args[3] == PackXY(0.0f, 0.15f) && c->args[4] == F(0.65f) && c->args[5] == 1);
+    c = Last("SET_CAM_NEAR_CLIP");
+    CHECK(c && c->args[0] == cam && c->args[1] == F(0.3f));
+    c = Last("SET_CAM_FOV");
+    CHECK(c && c->args[0] == cam && c->args[1] == F(80.0f));
+    c = Last("SET_CAM_ACTIVE");
+    CHECK(c && c->args[0] == cam && c->args[1] == 1);
+    CHECK(Count("SET_CAM_ROT") == 1);
+
+    // every frame it turns with the gameplay camera; it is attached once
+    fx.Frame();
+    fx.Frame();
+    c = Last("SET_CAM_ROT");
+    CHECK(Count("SET_CAM_ROT") == 3 && c->args[0] == cam && c->args[1] == PackXY(-10.0f, 0.0f) && c->args[2] == F(90.0f) && c->args[3] == 2);
+    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 1 && Count("SET_CAM_FOV") == 1);
+    // a new height or field of view is applied at the next frame; so is getting into a vehicle
+    fx.t.Find("misc.fpfov")->f = 90.0f;
+    fx.t.Find("misc.fpheight")->f = 0.7f;
+    fx.Frame();
+    CHECK(Count("SET_CAM_FOV") == 2 && Last("SET_CAM_FOV")->args[1] == F(90.0f));
+    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 2 && Last("ATTACH_CAM_TO_ENTITY")->args[4] == F(0.7f));
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    fx.Frame();
+    c = Last("ATTACH_CAM_TO_ENTITY");
+    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 3 && c->args[1] == kPed.lo && c->args[3] == PackXY(0.0f, 0.20f));
+    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
+    fx.Frame();
+    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 4);  // back on foot
+    // a switch to the other character: the camera moves to them
+    const shvi_entity_ref other{0x5555, 0x6666};
+    g_results[H("PLAYER_PED_ID")] = {other.lo, other.hi};
+    fx.Frame();
+    c = Last("ATTACH_CAM_TO_ENTITY");
+    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 5 && c->args[1] == other.lo && c->args[2] == other.hi);
+    fx.Frame();
+    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 5);
+    g_results[H("PLAYER_PED_ID")] = {kPed.lo, kPed.hi};
+
+    // off: the screen is given back and the camera removed
+    fx.t.Set("misc.firstperson", false);
+    CHECK(fx.t.FirstPersonCamera() == -1 && d->state == 3);
+    CHECK(d->log.size() == 4 && d->log[2] == "render off" && d->log[3] == "destroy 7");
+    CHECK(g_log.back() == "trainer: first person off: switched off");
+    const int rots = Count("SET_CAM_ROT");
+    fx.Frame();
+    CHECK(Count("SET_CAM_ROT") == rots);  // nothing more while off
+
+    // not started while a mission's or cutscene's camera is on screen, or when the engine says no
+    d->log.clear();
+    d->state = 1;
+    fx.t.Set("misc.firstperson", true);
+    CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty());
+    CHECK(g_log.back() == "trainer: first person not started: a script camera is already on screen (a mission or a cutscene)");
+    d->state = 3;
+    d->problem = "the game's session is not running";
+    fx.t.Set("misc.firstperson", true);
+    CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty());
+    CHECK(g_log.back() == "trainer: first person not started: the game's session is not running");
+    d->problem.clear();
+    d->next = -1;  // the game refused
+    fx.t.Set("misc.firstperson", true);
+    CHECK(!fx.t.Find("misc.firstperson")->on && fx.t.FirstPersonCamera() == -1);
+    CHECK(g_log.back() == "trainer: first person not started: the game refused the camera (-1)");
+
+    // stopped, not fought, when another camera takes the screen; and when the player dies
+    d->next = 8;
+    d->log.clear();
+    fx.t.Set("misc.firstperson", true);
+    CHECK(fx.t.FirstPersonCamera() == 8);
+    fx.Frame(500);
+    CHECK(fx.t.Find("misc.firstperson")->on);  // a moment to start showing
+    g_results[H("IS_CAM_RENDERING")] = {0};
+    fx.Frame(600);
+    CHECK(!fx.t.Find("misc.firstperson")->on && fx.t.FirstPersonCamera() == -1);
+    CHECK(d->log.back() == "destroy 8" && std::find(d->log.begin(), d->log.end(), "render off") == d->log.end());
+    g_results[H("IS_CAM_RENDERING")] = {1};
+    d->state = 3;  // the other camera has gone
+    fx.t.Set("misc.firstperson", true);
+    CHECK(fx.t.FirstPersonCamera() == 8);
+    g_results[H("IS_ENTITY_DEAD")] = {1};
+    fx.Frame();
+    CHECK(!fx.t.Find("misc.firstperson")->on && g_log.back() == "trainer: first person off: the player died");
+    CHECK(d->log.back() == "destroy 8" && d->state == 3);
+}
+
 void TestMenuSizeIsKept() {
     // Settings > Menu size: Right makes it 1.1, the file keeps it, a new session reads it back
     const std::string file = (std::filesystem::temp_directory_path() / "fro_trainer_settings_test.txt").string();
@@ -890,6 +1010,7 @@ int main() {
     TestCashFindsJasonsCarriedItem();
     TestMenuBuilds();
     TestMenuSizeIsKept();
+    TestFirstPerson();
     TestVehicleCatalogPages();
     TestStatusLine();
     TestSetWantedAndVitals();

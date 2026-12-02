@@ -35,6 +35,7 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -247,6 +248,167 @@ inline std::uintptr_t GameImage(std::uint32_t build) {
 }
 }  // namespace cash
 
+// First-person view: a script camera at the player's eyes that turns with the gameplay camera. The idea is
+// Z-ROX's "First Person Toggle" (GPL-3.0); none of its code is used, and every place below was read in the
+// 1.0.2.1 executable.
+//   - The natives that set up and move a camera (SET_CAM_*, ATTACH_CAM_TO_ENTITY, DOES_CAM_EXIST,
+//     IS_CAM_RENDERING) only look the camera up by its handle in the script camera director: they work
+//     from the trainer.
+//   - CREATE_CAMERA and DESTROY_CAM do not. They file the camera with the calling script's resources
+//     (0x140A54D90 reads the current script thread, 0x140D3B910 calls through it). The trainer runs outside
+//     any script, so they would call through a null pointer. RENDER_SCRIPT_CAMS goes through the script
+//     director's override, which only forwards inside a script's update.
+// So the camera is made, shown and removed by the director's own functions, under the script lock that
+// every command handler takes. Nothing is called unless the first bytes of each function are as read.
+namespace fpcam {
+inline constexpr std::uint32_t kBuild = 1794606036u;
+inline constexpr std::uint32_t kDefaultScripted = 0x019286A9u;  // joaat("DEFAULT_SCRIPTED_CAMERA"): the camera metadata
+inline constexpr int kOff = 3;                                   // director render state: 0 in, 1 on, 2 out, 3 off
+inline constexpr std::uintptr_t kDirectorGlobal = 0x99FECF0;     // the script camera director (what kDirector reads)
+inline constexpr std::uintptr_t kScriptLock = 0xAAD44E0;         // the lock every command handler takes (recursive)
+inline constexpr std::uintptr_t kSessionFlag = 0xAB7F998;        // byte: 1 while a game session runs; kCreate refuses otherwise
+inline constexpr std::uintptr_t kRenderState = 0x258;            // u32 in the director
+
+struct Site {
+    std::uintptr_t rva;
+    std::uint8_t bytes[24];
+    std::size_t n;
+};
+inline constexpr Site kDirector{0x4EE7630, {0x48, 0x8B, 0x05, 0xB9, 0x76, 0xB1, 0x04, 0xC3}, 8};  // mov rax,[rip+X]; ret
+// i32 CreateCamera(director, u32 metadata): handle, or -1 (it first checks kSessionFlag: cmp byte [rip+X],1)
+inline constexpr Site kCreate{0x5A734C0, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0xCB, 0xC4, 0x10, 0x05, 0x01, 0x75}, 14};
+// void DestroyCamera(director, i32 handle)
+inline constexpr Site kDestroy{0x57F3240, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCE, 0x89, 0xD1, 0xE8}, 13};
+// void StartRendering(director, u32 blend ms, u8): state 1 at once when the blend is 0
+inline constexpr Site kStart{0x5B7EDC0,
+                             {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xD2, 0x75, 0x15, 0xC7, 0x81, 0x58, 0x02, 0x00, 0x00, 0x01},
+                             21};
+// void StopRendering(director, u32 blend ms, u8): state 3 at once when the blend is 0
+inline constexpr Site kStop{0x18EDFA0,
+                            {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x85, 0xD2, 0x75, 0x17, 0xC7, 0x81, 0x58, 0x02, 0x00, 0x00, 0x03},
+                            23};
+// Lock enter / leave (the bytes stop before enter's gs:[58h] read, which a host may rewrite).
+inline constexpr Site kLockEnter{0x0004B40, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x69, 0x1C, 0x48, 0x8B, 0x19}, 18};
+inline constexpr Site kLockLeave{0x4D9DAB0, {0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75}, 7};
+
+// What the feature needs from the camera director. Tests replace it.
+struct Engine {
+    std::function<std::string()> problem;       // why a camera cannot be made now, or empty
+    std::function<int(std::uint32_t)> create;   // a camera from this metadata: its handle, or < 0
+    std::function<void(int)> destroy;
+    std::function<void(bool)> render;           // true: the active script camera takes the screen at once
+    std::function<int()> state;                 // the director's render state, -1 when unknown
+};
+
+inline bool Matches(std::uintptr_t image, const Site& s) {
+    std::uint8_t b[24] = {};
+    return guarded::Copy(b, image + s.rva, s.n) && std::memcmp(b, s.bytes, s.n) == 0;
+}
+
+#if defined(_MSC_VER)
+using CreateFn = int (*)(std::uintptr_t, std::uint32_t);
+using DestroyFn = void (*)(std::uintptr_t, int);
+using RenderFn = void (*)(std::uintptr_t, std::uint32_t, std::uint8_t);
+using LockFn = void (*)(std::uintptr_t);
+// A fault inside the game's function must not leave the script lock held: the callers leave it after these.
+inline int GuardedCreate(CreateFn f, std::uintptr_t dir, std::uint32_t meta) {
+    __try {
+        return f(dir, meta);
+    } __except (1) {
+        return -2;
+    }
+}
+inline bool GuardedDestroy(DestroyFn f, std::uintptr_t dir, int handle) {
+    __try {
+        f(dir, handle);
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
+inline bool GuardedRender(RenderFn f, std::uintptr_t dir) {
+    __try {
+        f(dir, 0, 1);
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
+#endif
+
+// The game's own functions, found once in the title image (build kBuild only).
+inline Engine RealEngine() {
+    struct Live {
+        bool looked = false;
+        std::uintptr_t image = 0;  // 0: not this build, or a function is not as read
+    };
+    auto live = std::make_shared<Live>();
+    auto image = [live]() -> std::uintptr_t {
+        if (!live->looked) {
+            std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
+            if (build == 0) return 0;  // the host does not know yet: look again later
+            live->looked = true;
+            std::uintptr_t img = build == kBuild ? cash::GameImage(build) : 0;
+            bool ok = img != 0;
+            for (const Site* s : {&kDirector, &kCreate, &kDestroy, &kStart, &kStop, &kLockEnter, &kLockLeave}) ok = ok && Matches(img, *s);
+            live->image = ok ? img : 0;
+        }
+        return live->image;
+    };
+    auto director = [image]() -> std::uintptr_t {
+        std::uint64_t d = 0;
+        std::uintptr_t img = image();
+        return img && cash::Read(img + kDirectorGlobal, d) ? static_cast<std::uintptr_t>(d) : 0;
+    };
+    Engine e;
+    e.problem = [image, director]() -> std::string {
+        std::uintptr_t img = image();
+        if (!img) return "this game build is not supported, or its camera functions are not as read";
+        if (!director()) return "the game's script camera director is not there yet";
+        std::uint8_t session = 0;
+        if (!cash::Read(img + kSessionFlag, session) || session != 1) return "the game's session is not running";
+        return {};
+    };
+#if defined(_MSC_VER)
+    // Runs `fn` on the director under the script lock; false when anything is missing or faults.
+    auto locked = [image, director](auto&& fn) -> bool {
+        std::uintptr_t img = image(), dir = director();
+        if (!img || !dir) return false;
+        reinterpret_cast<LockFn>(img + kLockEnter.rva)(img + kScriptLock);
+        bool ok = fn(img, dir);
+        reinterpret_cast<LockFn>(img + kLockLeave.rva)(img + kScriptLock);
+        return ok;
+    };
+    e.create = [locked](std::uint32_t meta) {
+        int h = -3;
+        locked([&](std::uintptr_t img, std::uintptr_t dir) {
+            h = GuardedCreate(reinterpret_cast<CreateFn>(img + kCreate.rva), dir, meta);
+            return h >= 0;
+        });
+        return h;
+    };
+    e.destroy = [locked](int handle) {
+        locked([&](std::uintptr_t img, std::uintptr_t dir) { return GuardedDestroy(reinterpret_cast<DestroyFn>(img + kDestroy.rva), dir, handle); });
+    };
+    e.render = [locked](bool on) {
+        locked([&](std::uintptr_t img, std::uintptr_t dir) {
+            return GuardedRender(reinterpret_cast<RenderFn>(img + (on ? kStart.rva : kStop.rva)), dir);
+        });
+    };
+#else
+    e.create = [](std::uint32_t) { return -3; };
+    e.destroy = [](int) {};
+    e.render = [](bool) {};
+#endif
+    e.state = [director]() {
+        std::uint32_t s = 0;
+        std::uintptr_t dir = director();
+        return dir && cash::Read(dir + kRenderState, s) ? static_cast<int>(s) : -1;
+    };
+    return e;
+}
+}  // namespace fpcam
+
 // "name" or "0xHEX" -> hash (a user list entry)
 inline std::uint64_t ParseHashEntry(const std::string& e) {
     if (e.size() > 2 && e[0] == '0' && (e[1] == 'x' || e[1] == 'X')) return std::strtoull(e.c_str() + 2, nullptr, 16);
@@ -379,6 +541,8 @@ public:
     void SetPin(PinFn pin, UnpinFn unpin) { pinScript_ = std::move(pin); unpinScript_ = std::move(unpin); }
     // Where the cash button finds the inventory manager (default: the title image, see trainer::cash).
     void SetCashManager(std::function<std::uintptr_t()> m) { cashManager_ = std::move(m); }
+    void SetCamEngine(fpcam::Engine e) { cam_ = std::move(e); }
+    int FirstPersonCamera() const { return fp_.cam; }
 
     Settings settings;
     std::vector<Feature>& Features() { return features_; }
@@ -566,6 +730,7 @@ public:
                                   "world.stopfires"}},
             {C::World, "Map", {"world.fowid", "world.revealmap"}},
             {C::World, "Physics", {"world.explosiontype", "world.explosion", "world.gravity", "world.pause"}},
+            {C::Misc, "First person", {"misc.firstperson", "misc.fpfov", "misc.fpheight"}},
             {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.clearfx", "misc.tcstrength", "misc.radionext"}},
             {C::Misc, "Logging", {"misc.logpos", "misc.logmodel", "misc.logcash", "misc.character", "misc.probe", "misc.counts"}},
         };
@@ -1062,6 +1227,74 @@ private:
         std::uint32_t since = 0, lastLook = 0;
         Vec3 to{};
     };
+    // First-person view. Started only when no script camera is on screen (a mission's or a cutscene's),
+    // and stopped, never fought, when the game takes the screen back.
+    static constexpr float kFpNearClip = 0.3f;  // the head (within about 0.15 m) is not drawn
+    bool StartFirstPerson(Ctx& c) {
+        if (fp_.cam >= 0) return true;
+        std::string why = cam_.problem ? cam_.problem() : "no camera engine";
+        if (why.empty() && cam_.state() != fpcam::kOff) why = "a script camera is already on screen (a mission or a cutscene)";
+        if (why.empty() && A::IS_ENTITY_DEAD(c.ped)) why = "the player is dead";
+        if (!why.empty()) {
+            Log("trainer: first person not started: " + why);
+            return false;
+        }
+        const int cam = cam_.create(fpcam::kDefaultScripted);
+        if (cam < 0) {
+            Log("trainer: first person not started: the game refused the camera (" + std::to_string(cam) + ")");
+            return false;
+        }
+        fp_ = {};
+        fp_.cam = cam;
+        fp_.since = c.nowMs;
+        A::SET_CAM_NEAR_CLIP(cam, kFpNearClip);
+        AimFirstPerson(c);
+        A::SET_CAM_ACTIVE(cam, true);
+        cam_.render(true);
+        Log("trainer: first person on, camera " + std::to_string(cam) + ", director state " + std::to_string(cam_.state()));
+        return true;
+    }
+    // Every frame while on; false once it has stopped.
+    bool StepFirstPerson(Ctx& c) {
+        if (fp_.cam < 0) return false;
+        const char* why = nullptr;
+        if (A::IS_ENTITY_DEAD(c.ped)) why = "the player died";
+        else if (!A::DOES_CAM_EXIST(fp_.cam)) why = "the camera is gone";
+        else if (c.nowMs - fp_.since > 1000 && !A::IS_CAM_RENDERING(fp_.cam)) why = "the game took the screen back (a mission or cutscene camera)";
+        if (why) {
+            StopFirstPerson(why);
+            return false;
+        }
+        AimFirstPerson(c);
+        return true;
+    }
+    void AimFirstPerson(const Ctx& c) {
+        const float height = Find("misc.fpheight")->f, fov = Find("misc.fpfov")->f;
+        if (!fp_.attached || !Same(c.ped, fp_.ped) || c.inVehicle != fp_.inVehicle || height != fp_.height) {
+            // From the ped's origin (its middle): x right, y forward, z up. Seated, the eyes are a little lower
+            // and further forward than standing.
+            const Vec3 at = c.inVehicle ? V(0.0f, 0.20f, height - 0.07f) : V(0.0f, 0.15f, height);
+            A::ATTACH_CAM_TO_ENTITY(fp_.cam, c.ped, at, true);
+            fp_.attached = true;
+            fp_.ped = c.ped;  // a switch to the other character moves the camera to them
+            fp_.inVehicle = c.inVehicle;
+            fp_.height = height;
+        }
+        if (fov != fp_.fov) {
+            A::SET_CAM_FOV(fp_.cam, fov);
+            fp_.fov = fov;
+        }
+        A::SET_CAM_ROT(fp_.cam, A::GET_GAMEPLAY_CAM_ROT(2), 2, false);
+    }
+    void StopFirstPerson(const char* why) {
+        if (fp_.cam < 0) return;
+        // Give the screen back only when it is ours: another script's camera may be on screen now.
+        if (A::IS_CAM_RENDERING(fp_.cam)) cam_.render(false);
+        cam_.destroy(fp_.cam);
+        Log(std::string("trainer: first person off: ") + why);
+        fp_ = {};
+    }
+
     bool EngineTeleport(Ctx& c, const Vec3& p) {
         if (!OnMap(p) || !exists_("START_PLAYER_TELEPORT") || !exists_("GET_PLAYER_INDEX") || !exists_("GET_ENTITY_HEADING")) return false;
         A::START_PLAYER_TELEPORT(A::GET_PLAYER_INDEX(), p, A::GET_ENTITY_HEADING(c.ped), false, false, false, false, false, false);
@@ -2329,6 +2562,23 @@ private:
                [](Ctx&, Feature& f) { A::SET_RANDOM_BOATS(!f.on); });
 
         // ============================================================ MISC
+        {
+            // First-person view (fpcam above): our script camera rides on the player and turns with the
+            // gameplay camera, which still aims and moves as before.
+            Feature& fp = Toggle(C::Misc, "misc.firstperson", "First-person view",
+                                 {"SET_CAM_ACTIVE", "SET_CAM_ROT", "SET_CAM_FOV", "SET_CAM_NEAR_CLIP", "ATTACH_CAM_TO_ENTITY",
+                                  "DOES_CAM_EXIST", "IS_CAM_RENDERING", "GET_GAMEPLAY_CAM_ROT", "IS_ENTITY_DEAD"},
+                                 Hold::Frame, [this](Ctx& c, Feature& f) {
+                                     if (f.on) f.on = StartFirstPerson(c);
+                                     else StopFirstPerson("switched off");
+                                 });
+            fp.tick = [this](Ctx& c, Feature& f) {
+                if (!StepFirstPerson(c)) f.on = false;
+            };
+            fp.guess = true;  // rotation order 2 is GTA V's, and the eye offset is not measured in this game yet
+        }
+        Float(C::Misc, "misc.fpfov", "First-person field of view", {}, 80.0f, 60.0f, 100.0f, 5.0f, [](Ctx&, Feature&) {});
+        Float(C::Misc, "misc.fpheight", "First-person eye height (m)", {}, 0.65f, 0.30f, 0.95f, 0.05f, [](Ctx&, Feature&) {});
         Float(C::Misc, "misc.camshake", "Camera shake", {"SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE"}, 0.0f, 0.0f, 5.0f, 0.25f,
               [](Ctx&, Feature& f) { A::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE(f.f); });
         Action(C::Misc, "misc.stopshake", "Stop camera shake", {"STOP_GAMEPLAY_CAM_SHAKING"},
@@ -2612,6 +2862,14 @@ private:
     PinFn pinScript_;
     UnpinFn unpinScript_;
     std::function<std::uintptr_t()> cashManager_;
+    fpcam::Engine cam_ = fpcam::RealEngine();
+    struct FirstPerson {
+        int cam = -1;          // our camera's handle, -1 when off
+        Ref ped{};             // who it is attached to
+        bool attached = false, inVehicle = false;
+        float height = 0, fov = 0;
+        std::uint32_t since = 0;
+    } fp_;
     std::string status_;
     std::uint32_t lastTick_ = 0;
     float noclipInput_ = 0.0f;
