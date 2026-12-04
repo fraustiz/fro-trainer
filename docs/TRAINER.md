@@ -280,8 +280,11 @@ natives (`_CREATE_PERSISTENT_CHARACTER`, `_FORCE_SPAWN_PERSCHAR`, `_GET_PERSCHAR
 Run 39 confirmed the path for `player_jason`. A character is available only while the game has its
 definition loaded; the others return no handle.
 
-**Weapons without the async native.** "Give weapon collection" and "Give the largest weapon collection"
-(Weapons page) use the synchronous `_GIVE_WEAPON_COLLECTION_TO_PED`. Confirmed in game (runs 47 and 50).
+**Weapons without the async native.** "Give weapon collection" and the loadout search ("Apply the largest
+loadout", "Find a loadout with the weapon selected above", "Stop loadout search") (Weapons page) use the synchronous
+`_GIVE_WEAPON_COLLECTION_TO_PED`. Confirmed in game (runs 47 and 50). The search applies each collection five seconds
+apart and keeps the largest one that gave a weapon the ped did not have just before (Unarmed not counted); since that
+rule changed it is experimental again.
 A collection replaces what the ped carries, so weapons cannot be added one by one this way; single-weapon
 give stays blocked (§5).
 
@@ -289,11 +292,11 @@ give stays blocked (§5).
 
 | Wanted | State |
 |---|---|
-| Vehicle colours, mods, plates, extras | Looked for: the natives sorted where `SetVehicleColour…` would be all take `(Vehicle, BOOL)`. No colour or mod setter found by signature anywhere in the vehicle code regions |
+| Vehicle mods, plates, extras | Primary and secondary colour are written in the body's paint extension through the core's `VI_VEHICLE_SET_PAINT` (`vi_vehicle_items.h`), experimental. Looked for: the natives sorted where `SetVehicleColour…` would be all take `(Vehicle, BOOL)`. No colour or mod setter found by signature anywhere in the vehicle code regions |
 | Armour as its own value | Not a separate native. Either one of the six vitals or not present in this build |
 | Single-weapon give | Blocked (§5). The script-function call path works; it needs the game's own script wrapper. Vehicle spawning works behind `SHVI_EXPERIMENTAL_VEHICLE=1` (§5) |
-| Explosive / fire ammo, super jump, abilities, cash, HUD toggles | No native identified |
-| Display names for weapons and models | Only hashes that scripts pass as literals are known. Vehicle model names (internal, not localized): 197 of 327 recovered (§5) |
+| Fire ammo, super jump, abilities, cash, HUD toggles | No native identified. Explosive bullets and one-shot kills act on the aimed entity while the player shoots (ViceHook's way), experimental |
+| Display names for weapons and models | Only hashes that scripts pass as literals are known; weapons and collections show the names VIctoryTrainer matched to them. Vehicle model names (internal, not localized): 197 of 327 recovered (§5) |
 
 ## 7. Assumptions to check on first run
 
