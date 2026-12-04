@@ -77,7 +77,8 @@ favourites or removes it.
 - **Time** and **Weather**: time of day, presets, game speed; weather, rain, wind.
 - **World**: traffic, pedestrians, actions around you, map, gravity.
 - **Misc**: screen and sound, radio, log, **Console** (the core's natives console, see
-  [`docs/CONSOLE.md`](docs/CONSOLE.md)). The first-person view is blocked for now: it ended the game.
+  [`docs/CONSOLE.md`](docs/CONSOLE.md)), and **First-person view**, the game's own first-person view (the one it
+  shows while the phone is held up).
 - **Settings**: menu size (kept in `shvi\trainer_settings.txt`), reapply interval, status line.
 - **Scripts**: the Lua 5.4 scripts placed in `shvi\scripts\` (created empty at first launch), their pages, the
   ones that stopped along with their error, and **Reload scripts**. API and examples:

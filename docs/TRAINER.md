@@ -100,7 +100,7 @@ contradicts the layout.
 - **World:** traffic and pedestrian density (ambient peds too), everyone flees, gravity level, clear area, kill / stop nearby pedestrians, cash on nearby pedestrians,
   explode / repair / launch nearby vehicles, explosion ahead, put out fires, no random police / trains /
   boats, pause.
-- **Misc:** camera shake (set / stop), clear screen effects, colour filter strength, next radio station,
+- **Misc:** first-person view (the game's own view mode), camera shake (set / stop), clear screen effects, colour filter strength, next radio station,
   log position, log models, log entity counts, status line.
 
 Nearby entities come from the host's pool walk (`world_get_all`), not from a native. Some of those peds lack a component that
@@ -108,6 +108,12 @@ Nearby entities come from the host's pool walk (`world_get_all`), not from a nat
 holds a lock, and the game froze (cash 2026-11-29, kill 2026-12-04). The core asks the game's own lookup first
 (`VI_PED_HAS_HEALTH_COMPONENT`, `VI_PED_HAS_MONEY_COMPONENT`, `src/games/gta6/vi_ped_guard.h`) and the trainer leaves
 those peds alone, for one-shot kills too.
+
+First-person view sets the game's own view mode, the one the game uses while the phone is held up: the view mode
+service (class `0x2B95EA5E`) keeps it at `+0x98` (0 third person, 2 first person), and `_0xF800DCFF50A3EC2B(BOOL)`
+is the script command that writes it (handler `0x3CD8C10`, mode = BOOL * 2). The game sets it back to third person
+while something forbids first person and restores it afterwards. It replaces the trainer's own script camera, which
+ended the game on 2026-12-02 (it was made outside the scripts' window).
 
 ### Features built on natives found in this pass (read in IDA)
 

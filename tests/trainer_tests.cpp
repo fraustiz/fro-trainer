@@ -552,156 +552,45 @@ void TestMenuBuilds() {
 }
 
 void TestFirstPerson() {
-    // A fake camera director: what the feature asks of the game's own camera functions.
-    struct Director {
-        std::string problem;
-        int state = 3;  // off
-        int next = 7;   // the handle the next camera gets
-        std::vector<std::string> log;
-    };
-    auto d = std::make_shared<Director>();
-    trainer::fpcam::Engine e;
-    e.problem = [d] { return d->problem; };
-    e.create = [d](std::uint32_t meta) {
-        d->log.push_back("create " + std::to_string(meta));
-        return d->next;
-    };
-    e.destroy = [d](int h) { d->log.push_back("destroy " + std::to_string(h)); };
-    e.render = [d](bool on) {
-        d->log.push_back(on ? "render on" : "render off");
-        d->state = on ? 1 : 3;
-    };
-    e.state = [d] { return d->state; };
+    // The game's own view mode: on sets first person (TRUE), off third person (FALSE), once each, never re-applied
+    using Args = std::vector<std::uint64_t>;
+    const char* kSet = "_0xF800DCFF50A3EC2B";
+    const char* kShown = "IS_FIRST_PERSON_CAMERA_ACTIVE";
     Fixture fx;
-    fx.t.SetCamEngine(e);
-    // blocked since it ended the game: the switch does nothing and says why
-    fx.t.Set("misc.firstperson", true);
-    CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty() && fx.t.FirstPersonCamera() == -1);
-    CHECK(g_log.back().rfind("blocked: First-person view (", 0) == 0);
-    fx.t.settings.runBlocked = true;  // the logic itself, for when it has a safe thread to run on
-    fx.t.Refresh();
-    CHECK(fx.t.Find("misc.firstperson")->available);
-    g_results[H("DOES_CAM_EXIST")] = {1};
-    g_results[H("IS_CAM_RENDERING")] = {1};
-    g_results[H("GET_GAMEPLAY_CAM_ROT")] = {PackXY(-10.0f, 0.0f), F(90.0f)};
-    const std::uint64_t cam = 7;
-
-    // on: one camera from DEFAULT_SCRIPTED_CAMERA, set up, attached at the eyes, made active, shown
-    fx.t.Set("misc.firstperson", true);
-    CHECK(fx.t.Find("misc.firstperson")->on && fx.t.FirstPersonCamera() == 7);
-    CHECK(d->log == std::vector<std::string>({"create " + std::to_string(0x019286A9u), "render on"}));
-    const Call* c = Last("ATTACH_CAM_TO_ENTITY");
-    CHECK(c && c->args.size() == 6 && c->args[0] == cam && c->args[1] == kPed.lo && c->args[2] == kPed.hi);
-    CHECK(c && c->args[3] == PackXY(0.0f, 0.15f) && c->args[4] == F(0.65f) && c->args[5] == 1);
-    c = Last("SET_CAM_NEAR_CLIP");
-    CHECK(c && c->args[0] == cam && c->args[1] == F(0.3f));
-    c = Last("SET_CAM_FOV");
-    CHECK(c && c->args[0] == cam && c->args[1] == F(80.0f));
-    c = Last("SET_CAM_ACTIVE");
-    CHECK(c && c->args[0] == cam && c->args[1] == 1);
-    CHECK(Count("SET_CAM_ROT") == 1);
-
-    // every frame it turns with the gameplay camera; it is attached once
-    fx.Frame();
-    fx.Frame();
-    c = Last("SET_CAM_ROT");
-    CHECK(Count("SET_CAM_ROT") == 3 && c->args[0] == cam && c->args[1] == PackXY(-10.0f, 0.0f) && c->args[2] == F(90.0f) && c->args[3] == 2);
-    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 1 && Count("SET_CAM_FOV") == 1);
-    // a new height or field of view is applied at the next frame; so is getting into a vehicle
-    fx.t.Find("misc.fpfov")->f = 90.0f;
-    fx.t.Find("misc.fpheight")->f = 0.7f;
-    fx.Frame();
-    CHECK(Count("SET_CAM_FOV") == 2 && Last("SET_CAM_FOV")->args[1] == F(90.0f));
-    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 2 && Last("ATTACH_CAM_TO_ENTITY")->args[4] == F(0.7f));
-    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
-    g_results[H("DOES_ENTITY_EXIST")] = {1};
-    fx.Frame();
-    c = Last("ATTACH_CAM_TO_ENTITY");
-    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 3 && c->args[1] == kPed.lo && c->args[3] == PackXY(0.0f, 0.20f));
-    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
-    fx.Frame();
-    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 4);  // back on foot
-    // a switch to the other character: the camera moves to them
-    const shvi_entity_ref other{0x5555, 0x6666};
-    g_results[H("PLAYER_PED_ID")] = {other.lo, other.hi};
-    fx.Frame();
-    c = Last("ATTACH_CAM_TO_ENTITY");
-    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 5 && c->args[1] == other.lo && c->args[2] == other.hi);
-    fx.Frame();
-    CHECK(Count("ATTACH_CAM_TO_ENTITY") == 5);
-    g_results[H("PLAYER_PED_ID")] = {kPed.lo, kPed.hi};
-
-    // off: the screen is given back and the camera removed
-    fx.t.Set("misc.firstperson", false);
-    CHECK(fx.t.FirstPersonCamera() == -1 && d->state == 3);
-    CHECK(d->log.size() == 4 && d->log[2] == "render off" && d->log[3] == "destroy 7");
-    CHECK(g_log.back() == "trainer: first person off: switched off");
-    const int rots = Count("SET_CAM_ROT");
-    fx.Frame();
-    CHECK(Count("SET_CAM_ROT") == rots);  // nothing more while off
-
-    // not started while a mission's or cutscene's camera is on screen, or when the engine says no
-    d->log.clear();
-    d->state = 1;
-    fx.t.Set("misc.firstperson", true);
-    CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty());
-    CHECK(g_log.back() == "trainer: first person not started: a script camera is already on screen (a mission or a cutscene)");
-    d->state = 3;
-    d->problem = "the game's script camera director is not there yet";
-    fx.t.Set("misc.firstperson", true);
-    CHECK(!fx.t.Find("misc.firstperson")->on && d->log.empty());
-    CHECK(g_log.back() == "trainer: first person not started: the game's script camera director is not there yet");
-    d->problem.clear();
-    d->next = -1;  // the game refused
-    fx.t.Set("misc.firstperson", true);
-    CHECK(!fx.t.Find("misc.firstperson")->on && fx.t.FirstPersonCamera() == -1);
-    CHECK(g_log.back() == "trainer: first person not started: the game refused the camera (-1)");
-
-    // stopped, not fought, when another camera takes the screen; and when the player dies
-    d->next = 8;
-    d->log.clear();
-    fx.t.Set("misc.firstperson", true);
-    CHECK(fx.t.FirstPersonCamera() == 8);
-    fx.Frame(500);
-    CHECK(fx.t.Find("misc.firstperson")->on);  // a moment to start showing
-    g_results[H("IS_CAM_RENDERING")] = {0};
+    const trainer::Feature* f = fx.t.Find("misc.firstperson");
+    CHECK(f && f->available && !f->blocked && f->experimental && f->hold == trainer::Hold::None);
+    CHECK(!fx.t.Find("misc.fpfov") && !fx.t.Find("misc.fpheight"));  // the old script camera's settings are gone
+    CHECK(fx.t.Set("misc.firstperson", true));
+    CHECK(f->on && Count(kSet) == 1 && Last(kSet)->args == (Args{1}));
+    CHECK(g_log.back() == "trainer: first person on: the game's view mode is set to first person");
+    // a moment later the log says which camera the game shows
+    g_results[H(kShown)] = {1};
+    fx.Frame(1000);
+    CHECK(Count(kShown) == 0);
     fx.Frame(600);
-    CHECK(!fx.t.Find("misc.firstperson")->on && fx.t.FirstPersonCamera() == -1);
-    CHECK(d->log.back() == "destroy 8" && std::find(d->log.begin(), d->log.end(), "render off") == d->log.end());
-    g_results[H("IS_CAM_RENDERING")] = {1};
-    d->state = 3;  // the other camera has gone
-    fx.t.Set("misc.firstperson", true);
-    CHECK(fx.t.FirstPersonCamera() == 8);
-    g_results[H("IS_ENTITY_DEAD")] = {1};
-    fx.Frame();
-    CHECK(!fx.t.Find("misc.firstperson")->on && g_log.back() == "trainer: first person off: the player died");
-    CHECK(d->log.back() == "destroy 8" && d->state == 3);
-}
+    CHECK(Count(kShown) == 1 && Last(kShown)->args == (Args{0, 0, 0}));
+    CHECK(g_log.back() == "trainer: first person: the game's first-person camera is on screen");
+    for (int i = 0; i < 5; ++i) fx.Frame(800);
+    CHECK(Count(kSet) == 1 && Count(kShown) == 1);  // set once: the game itself gives it back after a cutscene
+    // off: third person, and the check says so
+    CHECK(fx.t.Set("misc.firstperson", false));
+    CHECK(Count(kSet) == 2 && Last(kSet)->args == (Args{0}));
+    CHECK(g_log.back() == "trainer: first person off: the game's view mode is set back to third person");
+    g_results[H(kShown)] = {0};
+    fx.Frame(1600);
+    CHECK(Count(kShown) == 2 && g_log.back() == "trainer: first person off: the third-person camera is back");
+    // on while the game holds it back: said, not fought
+    CHECK(fx.t.Set("misc.firstperson", true));
+    fx.Frame(1600);
+    CHECK(Count(kSet) == 3 && Logged("trainer: first person: the game's first-person camera is not on screen yet (the game holds it "
+                                     "back during cutscenes and some actions, then gives it back)"));
+    CHECK(fx.t.Set("misc.firstperson", false));
 
-void TestFirstPersonEntry() {
-#if defined(_MSC_VER) && defined(_M_X64)
-    // A function of CreateCamera's shape: its prologue, a refusal (-1) that the entry skips, a body that
-    // returns director + metadata and clobbers rsi/rdi, and the epilogue that restores them.
-    static const std::uint8_t fn[] = {
-        0x56, 0x57, 0x48, 0x83, 0xEC, 0x28,        // push rsi; push rdi; sub rsp,28h
-        0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xEB, 0x0A,  // mov eax,-1; jmp epilogue
-        0x48, 0x89, 0xCF, 0x89, 0xD0, 0x01, 0xF8,  // body: mov rdi,rcx; mov eax,edx; add eax,edi
-        0x48, 0x31, 0xF6,                          //       xor rsi,rsi
-        0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E, 0xC3,  // add rsp,28h; pop rdi; pop rsi; ret
-    };
-    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    CHECK(page != nullptr);
-    if (!page) return;
-    std::memcpy(page, fn, sizeof(fn));
-    const auto start = reinterpret_cast<std::uintptr_t>(page);
-    auto entry = trainer::fpcam::CreateEntry();
-    CHECK(entry != nullptr);
-    int sum = 0;
-    for (int i = 0; i < 3; ++i) sum += trainer::fpcam::GuardedCreate(entry, 5, 10u + static_cast<std::uint32_t>(i), start + 13);
-    CHECK(sum == 15 + 16 + 17);  // the body ran and returned here, three times, the caller's registers intact
-    CHECK(reinterpret_cast<int (*)(std::uintptr_t, std::uint32_t)>(page)(5, 10) == -1);  // called whole: refused
-    VirtualFree(page, 0, MEM_RELEASE);
-#endif
+    // without the command (another build), the line is unavailable
+    Fixture old(false);
+    for (const auto& m : trainer::kNativeMeta) g_bound.insert(H(m.name));
+    old.t.Refresh();
+    CHECK(!old.t.Find("misc.firstperson")->available);
 }
 
 void TestMenuSizeIsKept() {
@@ -2413,7 +2302,6 @@ int main() {
     TestMenuBuilds();
     TestMenuSizeIsKept();
     TestFirstPerson();
-    TestFirstPersonEntry();
     TestVehicleCatalogPages();
     TestStatusLine();
     TestJasonVehicleRegistration();
