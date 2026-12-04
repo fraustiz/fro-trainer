@@ -37,7 +37,7 @@
 
 namespace fro {
 
-inline constexpr const char* kVersion = "0.1.1";  // the release tag is "v" + this
+inline constexpr const char* kVersion = "0.2.0";  // the release tag is "v" + this
 inline constexpr const char* kLatestUrl = "https://api.github.com/repos/fraustiz/fro-trainer/releases/latest";
 inline constexpr const char* kDownloadPrefix = "https://github.com/fraustiz/fro-trainer/releases/download/";
 
