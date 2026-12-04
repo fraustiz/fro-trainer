@@ -55,9 +55,13 @@ ajoute le véhicule aux favoris ou l'en retire.
   - **Progress** : rangs des quatre compétences, niveau du casier judiciaire, points de relation. Ces réglages
     restent dans la sauvegarde.
   - **Abilities** : multiplicateurs d'usure et de recharge de l'endurance.
+  - **Health > God mode (drops damage to you)** : le jeu ne t'applique plus aucun dégât (la voiture où tu
+    es peut encore en prendre).
 - **Weapons** : munitions, collections d'armes, arme en main, balles explosives, tuer en un coup, armes
   autorisées là où le jeu les bloque. La recherche de collection trouve celle qui donne l'arme choisie, ou la
   plus grande.
+  - **Ammo** : munitions qui ne baissent plus (chargeur et réserve), et **Jam everyone else's guns** qui vide
+    les armes de tous les autres, alliés de mission compris.
 - **Vehicle** (celui où tu es assis) : état, conduite, lumières et portes.
   - **Condition** : plein de carburant ou de charge, pneus increvables.
   - **Driving** : kit nitro gardé plein, puissance du moteur x1 à x50.
