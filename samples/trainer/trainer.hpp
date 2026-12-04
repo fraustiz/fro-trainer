@@ -3001,12 +3001,15 @@ private:
         Ref vehicle{};
         bool original = true;
     };
+    // The vehicle stays bulletproof once the player gets out, so it can be shot at; its own setting goes back when
+    // the switch is off or the player gets into another vehicle (which then takes the hold).
     void HoldTyres(const Ctx& c, const Feature& f) {
         char b[160];
-        if (tyres_.held && (!f.on || !c.inVehicle || !Same(tyres_.vehicle, c.veh))) {
+        if (tyres_.held && (!f.on || (c.inVehicle && !Same(tyres_.vehicle, c.veh)))) {
             if (A::DOES_ENTITY_EXIST(tyres_.vehicle)) {
                 A::SET_VEHICLE_TYRES_CAN_BURST(tyres_.vehicle, tyres_.original);
-                std::snprintf(b, sizeof(b), "trainer: bulletproof tyres off: can burst %d put back, reads %d", tyres_.original ? 1 : 0,
+                std::snprintf(b, sizeof(b), "trainer: bulletproof tyres off%s: can burst %d put back, reads %d",
+                              f.on ? " on the previous vehicle" : "", tyres_.original ? 1 : 0,
                               A::GET_VEHICLE_TYRES_CAN_BURST(tyres_.vehicle) ? 1 : 0);
                 Log(b);
             } else {
@@ -3014,11 +3017,19 @@ private:
             }
             tyres_ = {};
         }
-        if (!f.on || !c.inVehicle) return;
-        const bool first = !tyres_.held;
-        if (first) tyres_ = TyresHold{true, c.veh, A::GET_VEHICLE_TYRES_CAN_BURST(c.veh)};
+        if (!f.on) return;
+        if (tyres_.held) {  // in it or on foot
+            if (!A::DOES_ENTITY_EXIST(tyres_.vehicle)) {
+                Log("trainer: bulletproof tyres: the vehicle is gone, waiting for the next one");
+                tyres_ = {};
+                return;
+            }
+            A::SET_VEHICLE_TYRES_CAN_BURST(tyres_.vehicle, false);
+            return;
+        }
+        if (!c.inVehicle) return;
+        tyres_ = TyresHold{true, c.veh, A::GET_VEHICLE_TYRES_CAN_BURST(c.veh)};
         A::SET_VEHICLE_TYRES_CAN_BURST(c.veh, false);
-        if (!first) return;
         std::snprintf(b, sizeof(b), "trainer: bulletproof tyres on: could burst %d, now reads %d", tyres_.original ? 1 : 0,
                       A::GET_VEHICLE_TYRES_CAN_BURST(c.veh) ? 1 : 0);
         Log(b);

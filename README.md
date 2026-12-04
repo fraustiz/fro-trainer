@@ -64,7 +64,8 @@ ajoute le véhicule aux favoris ou l'en retire.
   - **Ammo** : munitions qui ne baissent plus (chargeur et réserve), et **Jam everyone else's guns** qui vide
     les armes de tous les autres, alliés de mission compris.
 - **Vehicle** (celui où tu es assis) : état, conduite, lumières et portes.
-  - **Condition** : plein de carburant ou de charge, en une fois ou gardé plein, pneus increvables.
+  - **Condition** : plein de carburant ou de charge, en une fois ou gardé plein, pneus increvables (ils le
+    restent quand tu descends, jusqu'à ce que tu montes dans un autre véhicule).
   - **Driving** : kit nitro gardé plein, puissance du moteur x1 à x50.
   - **Paint** : couleur principale et secondaire.
   - **Tracker** : liste des pièces de la voiture dans le journal, et **Remove tracker** (appuyer deux fois)

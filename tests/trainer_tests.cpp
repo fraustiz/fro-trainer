@@ -1591,16 +1591,44 @@ void TestVehicleRefuelTyresNitro() {
     CHECK(Count(kSet) == 2);  // held
     CHECK(fx.t.Set("veh.bulletprooftyres", false));
     CHECK(Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 1}));
-    // tyres that could not burst stay that way; leaving the vehicle while on puts its setting back too
-    g_results[H("GET_VEHICLE_TYRES_CAN_BURST")] = {0};
+    auto tyreLogs = [](const char* part) {
+        int n = 0;
+        for (const auto& l : g_log) n += l.find(part) != std::string::npos;
+        return n;
+    };
+    // on foot the vehicle stays bulletproof (it is shot at from outside): held, nothing put back
     CHECK(fx.t.Set("veh.bulletprooftyres", true));
+    const int offs = tyreLogs("bulletproof tyres off");
     g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
+    int sets = Count(kSet);
     fx.Frame(800);
-    CHECK(Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 0}) && LoggedPart("bulletproof tyres off: can burst 0 put back"));
-    const int sets = Count(kSet);
+    CHECK(Count(kSet) == sets + 1 && Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 0}) && tyreLogs("bulletproof tyres off") == offs);
+    fx.Frame(800);
+    CHECK(Count(kSet) == sets + 2);
+    // another vehicle takes the hold: the first one gets its own setting back, the new one's is read first
+    const shvi_entity_ref other{0x5555, 0x6666};
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {other.lo, other.hi};
+    g_results[H("GET_VEHICLE_TYRES_CAN_BURST")] = {0};
+    fx.Frame(800);
+    auto set = ArgsOf(kSet);
+    CHECK(set.size() >= 2 && set[set.size() - 2] == (Args{kVeh.lo, kVeh.hi, 1}) && set.back() == (Args{other.lo, other.hi, 0}));
+    CHECK(LoggedPart("bulletproof tyres off on the previous vehicle: can burst 1 put back") &&
+          LoggedPart("bulletproof tyres on: could burst 0"));
+    // the held vehicle is gone while on foot: the hold drops, nothing is set on it
+    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
+    g_results[H("DOES_ENTITY_EXIST")] = {0};
+    sets = Count(kSet);
+    fx.Frame(800);
+    CHECK(Count(kSet) == sets && LoggedPart("bulletproof tyres: the vehicle is gone, waiting for the next one"));
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
     fx.Frame(800);
     CHECK(fx.t.Set("veh.bulletprooftyres", false));
-    CHECK(Count(kSet) == sets);  // on foot: nothing held, nothing to put back
+    CHECK(Count(kSet) == sets);  // nothing held, nothing to put back
+    // tyres that could not burst stay that way when switched off
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    CHECK(fx.t.Set("veh.bulletprooftyres", true) && fx.t.Set("veh.bulletprooftyres", false));
+    CHECK(Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 0}) && LoggedPart("bulletproof tyres off: can burst 0 put back"));
 
     // nitro kit: the boost parts the fake vehicles have fitted
     std::map<std::uint64_t, std::uint32_t> parts;  // vehicle (low half) -> boost part
