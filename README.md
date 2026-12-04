@@ -1,100 +1,98 @@
 # FRO Trainer
 
-Trainer (mod menu) pour le mode histoire de GTA VI.
+A trainer (mod menu) for GTA VI story mode.
 
-Il vise un seul build du jeu : l'exe Xbox Series `game_scarlett_master.exe` 1.0.2.1 (horodatage 1794606036),
-lancé sur PC par une couche de compatibilité basée sur VIctory. Sur un autre build, ScriptHook désactive ce
-qu'il ne reconnaît pas.
+It targets a single build of the game: the Xbox Series exe `game_scarlett_master.exe` 1.0.2.1 (timestamp 1794606036),
+run on PC by a compatibility layer based on VIctory. On any other build, ScriptHook turns off whatever it does not
+recognise.
 
-## Installation
+## Installing
 
-Jeu fermé, dans le dossier `shvi\` à côté de `game_scarlett_master.exe` :
+With the game closed, in the `shvi\` folder next to `game_scarlett_master.exe`:
 
-| Fichier | Rôle |
+| File | Role |
 |---|---|
 | `shvi\shvi_core.dll` | ScriptHook VI |
-| `shvi\plugins\trainer.asi` | le trainer |
-| `shvi\natives\1794606036.json` | la table des fonctions du jeu : copier `nativedb\db\1794606036\native_table_full.json` |
+| `shvi\plugins\trainer.asi` | the trainer |
+| `shvi\natives\1794606036.json` | the table of the game's functions: copy `nativedb\db\1794606036\native_table_full.json` |
 
-La couche VIctory doit charger le cœur : `VICTORY_LOAD_DLLS=<jeu>\shvi\shvi_core.dll`
+The VIctory layer must load the core: `VICTORY_LOAD_DLLS=<game>\shvi\shvi_core.dll`
 (patch [`hosts/victory/load_host_dlls.patch`](hosts/victory/load_host_dlls.patch)).
 
-**Mise à jour :** la ligne « FRO Trainer update » du menu télécharge la dernière version publiée ici
-(`trainer.asi` et `shvi_core.dll`, SHA-256 vérifiés). Elle prend effet au lancement suivant.
-`FRO_NO_UPDATE_CHECK=1` évite la vérification au démarrage.
+**Updates:** the "FRO Trainer update" line of the menu downloads the latest version published here
+(`trainer.asi` and `shvi_core.dll`, SHA-256 checked). It takes effect at the next launch.
+`FRO_NO_UPDATE_CHECK=1` skips the check at startup.
 
-## Commandes
+## Controls
 
-| Action | Clavier | Manette |
+| Action | Keyboard | Controller |
 |---|---|---|
-| Ouvrir, fermer | F4 | RB + croix gauche |
-| Se déplacer | flèches, ou pavé 8 / 2 | croix |
-| Changer une valeur | gauche / droite, ou pavé 4 / 6 | croix gauche / droite |
-| Valider | Entrée, ou pavé 5 | A |
-| Revenir | Retour arrière, ou pavé 0 | B |
-| Console des natives | la touche à gauche de 1 (`²` en AZERTY, `` ` `` en QWERTY) | |
+| Open, close | F4 | RB + D-pad left |
+| Move | arrow keys, or numpad 8 / 2 | D-pad |
+| Change a value | left / right, or numpad 4 / 6 | D-pad left / right |
+| Confirm | Enter, or numpad 5 | A |
+| Back | Backspace, or numpad 0 | B |
+| Natives console | the key left of 1 (`²` on AZERTY, `` ` `` on QWERTY) | |
 
-Dans les listes de véhicules, taper des lettres ou des chiffres lance la recherche, et **flèche droite**
-ajoute le véhicule aux favoris ou l'en retire.
+In the vehicle lists, typing letters or digits starts a search, and **right arrow** adds the vehicle to the
+favourites or removes it.
 
-## Le menu
+## The menu
 
-- **Vehicles** : tout le catalogue du jeu (voitures, motos, vélos, quads, hélicoptères, avions, bateaux,
-  trains), rangé par type puis par marque. Le véhicule apparaît à côté de toi par la triche véhicule du jeu.
-  - **Favorites** en tête de page (cœur rose), gardés dans `shvi\trainer_favorites.txt`.
-  - Options : monter au volant, garder le véhicule précédent.
-  - Au moins 3 s entre deux apparitions. Si tu es déjà dans un véhicule, tu y restes et le nouveau apparaît
-    à côté.
-- **Player** : santé, recherche de la police, capacités, déplacements, apparence, personnages de l'histoire.
-  - **Money > Cash** : le liquide de Jason ou de Lucia monte à 20 000 $, le plafond du jeu. À 0 $, le jeu
-    supprime l'argent du personnage : retire d'abord un peu au distributeur.
-  - **Money > Cash: add through the game** : ajoute du liquide par une vraie transaction du jeu, sans dépasser
-    20 000 $.
-  - **Money > Bank** : choisis ton plafond BuckMe (15 000, 100 000, 500 000 ou 2 000 000 $, le plus bas par
-    défaut), puis remplis le compte courant jusqu'à lui. Le niveau se lit dans l'appli BuckMe. Au-dessus du
-    plafond, le jeu refuse de payer avec le compte, achats comme retraits.
-  - **Progress** : rangs des quatre compétences, niveau du casier judiciaire, points de relation. Ces réglages
-    restent dans la sauvegarde.
-  - **Abilities** : multiplicateurs d'usure et de recharge de l'endurance.
-  - **Health > God mode (drops damage to you)** : le jeu ne t'applique plus aucun dégât (la voiture où tu
-    es peut encore en prendre).
-- **Weapons** : munitions, collections d'armes, arme en main, balles explosives, tuer en un coup, armes
-  autorisées là où le jeu les bloque. La recherche de collection trouve celle qui donne l'arme choisie, ou la
-  plus grande.
-  - **Ammo** : munitions qui ne baissent plus (chargeur et réserve), et **Jam everyone else's guns** qui vide
-    les armes de tous les autres, alliés de mission compris.
-- **Vehicle** (celui où tu es assis) : état, conduite, lumières et portes.
-  - **Condition** : plein de carburant ou de charge, en une fois ou gardé plein, pneus increvables (ils le
-    restent quand tu descends, jusqu'à ce que tu montes dans un autre véhicule).
-  - **Driving** : kit nitro gardé plein, puissance du moteur x1 à x50.
-  - **Paint** : couleur principale et secondaire.
-  - **Tracker** : liste des pièces de la voiture dans le journal, et **Remove tracker** (appuyer deux fois)
-    pour retirer le traceur, rouge compris. Sauvegarde avant : la voiture reste sans traceur.
-  - **Personal vehicle > Replace Jason's personal vehicle** : la voiture où Jason est assis devient sa voiture
-    personnelle. Elle remplace la précédente, qui peut quitter le garage. Attends la confirmation avant de
-    sauvegarder.
-- **Spawn** : personnages de l'histoire, modèles, nettoyage des alentours.
-- **Teleport** : point de passage (par la téléportation du jeu), positions enregistrées, coordonnées, no-clip.
-- **Time** et **Weather** : heure, préréglages, vitesse du jeu ; météo, pluie, vent.
-- **World** : circulation, piétons, actions autour de toi, carte, gravité.
-- **Misc** : écran et son, radio, journal, **Console** (la console des natives du cœur, voir
-  [`docs/CONSOLE.md`](docs/CONSOLE.md)). La vue à la première personne est bloquée : elle arrêtait le jeu.
-- **Settings** : taille du menu (gardée dans `shvi\trainer_settings.txt`), intervalle de réapplication,
-  ligne d'état.
-- **Scripts** : les scripts Lua 5.4 posés dans `shvi\scripts\` (créé vide au premier lancement), leurs pages,
-  ceux qui se sont arrêtés avec leur erreur, et **Reload scripts**. API et exemples :
-  [`docs/LUA.md`](docs/LUA.md) et [`samples/trainer/scripts`](samples/trainer/scripts).
+- **Vehicles**: the game's whole catalogue (cars, motorbikes, bicycles, quads, helicopters, planes, boats,
+  trains), sorted by type, then by make. The vehicle appears next to you through the game's vehicle cheat.
+  - **Favorites** at the top of the page (pink heart), kept in `shvi\trainer_favorites.txt`.
+  - Options: get in the driver's seat, keep the previous vehicle.
+  - At least 3 s between two spawns. If you are already in a vehicle, you stay in it and the new one appears
+    next to you.
+- **Player**: health, police wanted level, abilities, movement, appearance, story characters.
+  - **Money > Cash**: Jason's or Lucia's cash goes up to $20,000, the game's cap. At $0 the game deletes the
+    character's money: withdraw a little at an ATM first.
+  - **Money > Cash: add through the game**: adds cash through a real game transaction, without going over
+    $20,000.
+  - **Money > Bank**: pick your BuckMe cap ($15,000, $100,000, $500,000 or $2,000,000, the lowest by default),
+    then fill the current account up to it. The level shows in the BuckMe app. Above the cap, the game refuses
+    to pay from the account, for purchases and withdrawals alike.
+  - **Progress**: ranks of the four skills, criminal record level, relationship points. These settings stay in
+    the save.
+  - **Abilities**: stamina drain and recharge multipliers.
+  - **Health > God mode (drops damage to you)**: the game no longer applies any damage to you (the car you are
+    in can still take some).
+- **Weapons**: ammo, weapon collections, weapon in hand, explosive bullets, one-shot kills, weapons allowed where
+  the game blocks them. The collection search finds the one that gives the chosen weapon, or the largest one.
+  - **Ammo**: ammo that no longer goes down (clip and reserve), and **Jam everyone else's guns**, which empties
+    everyone else's weapons, mission allies included.
+- **Vehicle** (the one you are sitting in): condition, driving, lights and doors.
+  - **Condition**: refuel or recharge once or keep it full, bulletproof tyres (they stay bulletproof when you get
+    out, until you get into another vehicle).
+  - **Driving**: nitro kit kept full, engine power x1 to x50.
+  - **Paint**: primary and secondary colour.
+  - **Tracker**: lists the car's items in the log, and **Remove tracker** (press it twice) takes the tracker
+    off, red one included. Save first: the car stays without a tracker.
+  - **Personal vehicle > Replace Jason's personal vehicle**: the car Jason is sitting in becomes Jason's
+    personal vehicle. It replaces the previous one, which may leave the garage. Wait for the confirmation
+    before saving.
+- **Spawn**: story characters, models, clearing the area around you.
+- **Teleport**: waypoint (through the game's own teleport), saved positions, coordinates, no-clip.
+- **Time** and **Weather**: time of day, presets, game speed; weather, rain, wind.
+- **World**: traffic, pedestrians, actions around you, map, gravity.
+- **Misc**: screen and sound, radio, log, **Console** (the core's natives console, see
+  [`docs/CONSOLE.md`](docs/CONSOLE.md)). The first-person view is blocked for now: it ended the game.
+- **Settings**: menu size (kept in `shvi\trainer_settings.txt`), reapply interval, status line.
+- **Scripts**: the Lua 5.4 scripts placed in `shvi\scripts\` (created empty at first launch), their pages, the
+  ones that stopped along with their error, and **Reload scripts**. API and examples:
+  [`docs/LUA.md`](docs/LUA.md) and [`samples/trainer/scripts`](samples/trainer/scripts).
 
-Le badge `EXP` marque une fonction expérimentale. Une fonction bloquée affiche pourquoi.
-Chaque action écrit ce qu'elle a fait dans `shvi\shvi.log`.
+The `EXP` badge marks an experimental feature. A blocked feature shows why.
+Every action writes what it did to `shvi\shvi.log`.
 
-Le plugin à part `klbf_radio.asi` ([`samples/klbf_radio`](samples/klbf_radio)) transmet la station de radio
-écoutée à KLBF (`Local\KlbfRadioState`).
+The separate plugin `klbf_radio.asi` ([`samples/klbf_radio`](samples/klbf_radio)) passes the radio station you
+are listening to on to KLBF (`Local\KlbfRadioState`).
 
-## Compiler
+## Building
 
-Visual Studio 2022 (MSVC, MASM) et CMake 3.24 ou plus. MinHook, Dear ImGui, Zydis et Lua 5.4.8 sont
-téléchargés à la configuration.
+Visual Studio 2022 (MSVC, MASM) and CMake 3.24 or later. MinHook, Dear ImGui, Zydis and Lua 5.4.8 are
+downloaded at configure time.
 
 ```bat
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -102,17 +100,17 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Sorties : `build\Release\shvi_core.dll` et `build\shvi\plugins\trainer.asi`. Les tests du trainer seuls :
-`build\Release\shvi_trainer_tests.exe`. Le trainer est dans [`samples/trainer`](samples/trainer).
+Outputs: `build\Release\shvi_core.dll` and `build\shvi\plugins\trainer.asi`. The trainer tests alone:
+`build\Release\shvi_trainer_tests.exe`. The trainer lives in [`samples/trainer`](samples/trainer).
 
-## Publier une version
+## Publishing a release
 
-1. Monter `fro::kVersion` dans `samples/trainer/fro_update.hpp`, compiler, lancer les tests.
-2. Pousser, puis publier les deux fichiers sous ces noms exacts :
+1. Bump `fro::kVersion` in `samples/trainer/fro_update.hpp`, build, run the tests.
+2. Push, then publish both files under these exact names:
    `gh release create v0.2.0 build/shvi/plugins/trainer.asi build/Release/shvi_core.dll --title "FRO Trainer 0.2.0"`.
 
-Le menu propose la mise à jour dès que le tag de la dernière version est plus récent que la sienne.
+The menu offers the update as soon as the tag of the latest release is newer than its own version.
 
 ## Licence
 
-Voir [LICENSE](LICENSE) et [NOTICE](NOTICE). Il n'y a aucun fichier du jeu dans ce dépôt.
+See [LICENSE](LICENSE) and [NOTICE](NOTICE). This repository contains no game files.
