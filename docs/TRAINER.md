@@ -97,13 +97,17 @@ contradicts the layout.
 - **Time:** hour, minute, ±1 hour, presets, freeze clock, game speed (set / hold), follow system clock.
 - **Weather:** type (14 values seen in scripts), hold, random, clear override, rain, wind speed and
   direction.
-- **World:** traffic and pedestrian density (ambient peds too), everyone flees, gravity level, clear area, kill / stop nearby pedestrians,
+- **World:** traffic and pedestrian density (ambient peds too), everyone flees, gravity level, clear area, kill / stop nearby pedestrians, cash on nearby pedestrians,
   explode / repair / launch nearby vehicles, explosion ahead, put out fires, no random police / trains /
   boats, pause.
 - **Misc:** camera shake (set / stop), clear screen effects, colour filter strength, next radio station,
   log position, log models, log entity counts, status line.
 
-Nearby entities come from the host's pool walk (`world_get_all`), not from a native.
+Nearby entities come from the host's pool walk (`world_get_all`), not from a native. Some of those peds lack a component that
+`SET_ENTITY_HEALTH`, `SET_PED_MONEY` and `GET_PED_MONEY` use without checking it: the native faults while the game
+holds a lock, and the game froze (cash 2026-11-29, kill 2026-12-04). The core asks the game's own lookup first
+(`VI_PED_HAS_HEALTH_COMPONENT`, `VI_PED_HAS_MONEY_COMPONENT`, `src/games/gta6/vi_ped_guard.h`) and the trainer leaves
+those peds alone, for one-shot kills too.
 
 ### Features built on natives found in this pass (read in IDA)
 

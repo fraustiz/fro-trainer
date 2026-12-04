@@ -373,14 +373,42 @@ void TestWorldUsesNearbyEntitiesOnly() {
     CHECK(Count("SET_VEHICLE_FIXED") == 3);
 }
 
-void TestPedCashBlocked() {
+// SET_PED_MONEY and SET_ENTITY_HEALTH fault on a ped without the component they use, and the game froze: the core says
+// which peds have it, the others are left alone.
+void TestNearbyPedsOnlyThoseThatTakeIt() {
+    const shvi_entity_ref takes{5, 5}, faults{6, 6};
+    {
     Fixture fx;
-    g_peds = {shvi_entity_ref{5, 5}, kPed};
+    g_peds = {takes, faults, kPed};
+    for (const char* check : {"VI_PED_HAS_MONEY_COMPONENT", "VI_PED_HAS_HEALTH_COMPONENT"})
+        g_hooks[H(check)] = [check](const std::vector<std::uint64_t>& a) { g_results[H(check)] = {a[0] == 5 ? 1u : 0u}; };
     fx.Frame();
-    fx.t.Activate("world.givepedcash");  // faulted and froze the game: must not call the native
-    CHECK(Count("SET_PED_MONEY") == 0);
-    fx.t.Activate("misc.logcash");
-    CHECK(Count("GET_PED_MONEY") == 2);
+    CHECK(fx.t.Activate("world.givepedcash"));
+    CHECK(Count("SET_PED_MONEY") == 1 && Last("SET_PED_MONEY")->args == (std::vector<std::uint64_t>{5, 5, 65000}));
+    CHECK(Logged("trainer: cash set on 1 pedestrians, 1 left alone (the game would fault on them)"));
+    CHECK(fx.t.Activate("world.killpeds"));
+    CHECK(Count("SET_ENTITY_HEALTH") == 1 && Last("SET_ENTITY_HEALTH")->args == (std::vector<std::uint64_t>{5, 5, 0, 0, 0, 0, 0}));
+    CHECK(Logged("trainer: kill nearby pedestrians: 1 killed, 1 left alone (the game would fault on them)"));
+    // the player is never asked about
+    for (const auto& c : g_calls)
+        if (c.hash == H("VI_PED_HAS_MONEY_COMPONENT") || c.hash == H("VI_PED_HAS_HEALTH_COMPONENT")) CHECK(c.args[0] != kPed.lo);
+    g_results[H("GET_PED_MONEY")] = {40};
+    g_peds = {takes, kPed};
+    fx.t.Activate("misc.logcash");  // the nearest ped (the first one, at the same distance) carries cash data
+    CHECK(Count("GET_PED_MONEY") == 2 && Logged("trainer: cash carried: me 40, nearest ped 40"));
+    g_peds = {faults, kPed};
+    fx.t.Activate("misc.logcash");  // one without: not read
+    CHECK(Count("GET_PED_MONEY") == 3 && Logged("trainer: cash carried: me 40, nearest ped carries no cash data"));
+    }
+    // a core without the checks: both are unavailable, nothing is called
+    Fixture old;
+    g_bound.erase(H("VI_PED_HAS_MONEY_COMPONENT"));
+    g_bound.erase(H("VI_PED_HAS_HEALTH_COMPONENT"));
+    g_peds = {takes};
+    old.t.Refresh();
+    old.Frame();
+    CHECK(!old.t.Activate("world.givepedcash") && !old.t.Activate("world.killpeds"));
+    CHECK(Count("SET_PED_MONEY") == 0 && Count("SET_ENTITY_HEALTH") == 0);
 }
 
 // The inventory as read in the game on 2026-12-01 and 2026-12-02: Jason's inventory shares its item map with
@@ -1855,6 +1883,7 @@ void TestShooting() {
         std::memcpy(reinterpret_cast<void*>(a[1]), &aimed, sizeof(aimed));  // the game writes the reference
     };
     g_results[H("IS_ENTITY_A_PED")] = {1};
+    g_results[H("VI_PED_HAS_HEALTH_COMPONENT")] = {1};
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.0f, 2.0f), F(3.0f)};
     fx.Frame();
     CHECK(Count("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") == 1 && Last("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT")->args[0] == 7);  // once for both
@@ -1868,14 +1897,19 @@ void TestShooting() {
     g_results[H("IS_ENTITY_A_PED")] = {0};  // a car: no kill, still an explosion
     fx.Frame();
     CHECK(Count("SET_ENTITY_HEALTH") == 1 && Count("ADD_EXPLOSION") == 2);
+    g_results[H("IS_ENTITY_A_PED")] = {1};  // a ped the game would fault on: no kill, still an explosion
+    g_results[H("VI_PED_HAS_HEALTH_COMPONENT")] = {0};
+    fx.Frame();
+    CHECK(Count("SET_ENTITY_HEALTH") == 1 && Count("ADD_EXPLOSION") == 3);
+    CHECK(Last("VI_PED_HAS_HEALTH_COMPONENT")->args == (std::vector<std::uint64_t>{0x5555, 0x6666}));
     aimed = kPed;  // never the player
     fx.Frame();
-    CHECK(Count("SET_ENTITY_HEALTH") == 1 && Count("ADD_EXPLOSION") == 2);
+    CHECK(Count("SET_ENTITY_HEALTH") == 1 && Count("ADD_EXPLOSION") == 3);
     aimed = shvi_entity_ref{0, 0};  // nothing aimed at
     fx.Frame();
-    CHECK(Count("ADD_EXPLOSION") == 2);
+    CHECK(Count("ADD_EXPLOSION") == 3);
     CHECK(fx.t.Set("weapon.oneshot", false) && fx.t.Set("weapon.explosive", false));
-    CHECK(Logged("trainer: one-shot kills off after 1 hit(s)") && Logged("trainer: explosive bullets off after 2 hit(s)"));
+    CHECK(Logged("trainer: one-shot kills off after 1 hit(s)") && Logged("trainer: explosive bullets off after 3 hit(s)"));
     const int asked = Count("IS_PED_SHOOTING");
     fx.Frame();
     CHECK(Count("IS_PED_SHOOTING") == asked);
@@ -2374,7 +2408,7 @@ int main() {
     TestWaypoint();
     TestTimeAndWeather();
     TestWorldUsesNearbyEntitiesOnly();
-    TestPedCashBlocked();
+    TestNearbyPedsOnlyThoseThatTakeIt();
     TestCashFindsJasonsCarriedItem();
     TestMenuBuilds();
     TestMenuSizeIsKept();

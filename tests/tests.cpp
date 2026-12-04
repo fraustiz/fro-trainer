@@ -20,6 +20,7 @@
 #include "games/gta6/vi_combat_hooks.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
+#include "games/gta6/vi_ped_guard.h"
 #include "games/gta6/vi_vehicle_items.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
@@ -1487,6 +1488,53 @@ TEST(vehicle_paint_reads_and_writes_byte_colours_and_marks_the_extension) {
     CHECK(vi::PackRgb(rgb) == 0x00FF00);
     vi::UnpackRgb(0x804020, rgb);
     CHECK(vi::PackRgb(rgb) == 0x804020);
+}
+
+// Peds as SET_ENTITY_HEALTH and SET_PED_MONEY see them (vi_ped_guard.h): the object's family byte and ECS id, and the
+// game's own component lookups, faked.
+namespace fake_ped {
+namespace pg = shvi::gta6::ped_guard;
+struct alignas(16) Block { std::uint8_t b[0x100] = {}; };
+Block withAll, healthOnly, vehicle;
+void* Resolve(const std::uint64_t* ref) {
+    switch (ref[0]) {
+    case 0x10: return withAll.b;
+    case 0x20: return healthOnly.b;
+    case 0x30: return vehicle.b;
+    case 0x40: return reinterpret_cast<void*>(std::uintptr_t{0x10});  // not an object
+    default: return nullptr;
+    }
+}
+std::uintptr_t HealthLookup(std::uint32_t id) { return (id == 0x60001 || id == 0x60002) ? 0x1000 : 0; }
+std::uintptr_t MoneyLookup(std::uint32_t id) { return id == 0x60001 ? 0x2000 : 0; }
+void Build() {
+    for (Block* b : {&withAll, &healthOnly, &vehicle}) *b = Block{};
+    withAll.b[pg::kObjFamily] = 3, healthOnly.b[pg::kObjFamily] = 3, vehicle.b[pg::kObjFamily] = 2;
+    const std::uint32_t ids[3] = {0x60001, 0x60002, 0x40003};
+    std::memcpy(withAll.b + pg::kObjEntityId, &ids[0], 4);
+    std::memcpy(healthOnly.b + pg::kObjEntityId, &ids[1], 4);
+    std::memcpy(vehicle.b + pg::kObjEntityId, &ids[2], 4);
+    pg::g_state = pg::State{};
+    pg::g_state.resolve = &Resolve;
+    pg::g_state.lookup[pg::kHealth] = &HealthLookup;
+    pg::g_state.lookup[pg::kMoney] = &MoneyLookup;
+}
+}  // namespace fake_ped
+
+TEST(ped_guard_says_which_peds_the_health_and_money_natives_can_take) {
+    namespace fp = fake_ped;
+    namespace pg = shvi::gta6::ped_guard;
+    fp::Build();
+    CHECK(pg::Has(pg::kHealth, 0x10, 1) == 1 && pg::Has(pg::kMoney, 0x10, 1) == 1);
+    CHECK(pg::Has(pg::kHealth, 0x20, 1) == 1 && pg::Has(pg::kMoney, 0x20, 1) == 0);  // the 22 of 34 that faulted
+    CHECK(pg::Has(pg::kHealth, 0x30, 1) == pg::kNotPed);                              // a vehicle
+    CHECK(pg::Has(pg::kHealth, 0x40, 1) == pg::kNotPed && pg::Has(pg::kMoney, 0x50, 1) == pg::kNotPed);
+    CHECK(pg::Has(pg::kHealth, 0, 0) == pg::kNotPed && pg::Has(2, 0x10, 1) == pg::kUnavailable);
+    pg::g_state.lookup[pg::kMoney] = nullptr;  // not bound: never says yes
+    CHECK(pg::Has(pg::kMoney, 0x10, 1) == pg::kUnavailable);
+    alignas(16) static std::uint8_t tiny[0x1000] = {};
+    CHECK(pg::Install(reinterpret_cast<std::uintptr_t>(tiny), sizeof(tiny), &fp::Resolve) == 0);  // not the game
+    CHECK(pg::Has(pg::kHealth, 0x10, 1) == pg::kUnavailable);
 }
 
 namespace {

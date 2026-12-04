@@ -46,6 +46,7 @@
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_cheat_vehicle.h"
+#include "games/gta6/vi_ped_guard.h"
 #include "games/gta6/vi_vehicle_items.h"
 #include "games/gta6/vi_combat_hooks.h"
 #include "games/gta6/vi_native_trace.h"
@@ -1323,6 +1324,16 @@ std::int32_t VehicleSetPaint(std::uint64_t lo, std::uint64_t hi, std::int32_t wh
     return t_tickThread ? vitems::SetPaint(lo, hi, which, rgb) : vitems::kNotGameThread;
 }
 
+// Whether SET_ENTITY_HEALTH / SET_PED_MONEY / GET_PED_MONEY would fault on a ped (vi_ped_guard.h): the game's own
+// component lookups, read on the game's script thread.
+namespace pguard = gta6::ped_guard;
+std::int32_t PedHasHealthComponent(std::uint64_t lo, std::uint64_t hi) {
+    return t_tickThread ? pguard::Has(pguard::kHealth, lo, hi) : pguard::kNotGameThread;
+}
+std::int32_t PedHasMoneyComponent(std::uint64_t lo, std::uint64_t hi) {
+    return t_tickThread ? pguard::Has(pguard::kMoney, lo, hi) : pguard::kNotGameThread;
+}
+
 // T2.4: the first live script instance running program `prog`, then the VM's
 // static formula on its thread. Read-only; no C++ objects with destructors here.
 std::uintptr_t SehStaticPtr(std::uintptr_t instances, std::uint32_t prog, std::uint32_t module, std::uint32_t field) {
@@ -1661,6 +1672,13 @@ private:
                 engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t, std::int32_t, std::uint32_t)>(EngineHash("VI_VEHICLE_SET_PAINT"),
                                                                                                     &VehicleSetPaint);
             }
+        }
+        if (build_ == 1794606036u && entityResolve_) {
+            const int can = pguard::Install(exe.image.begin, exe.image.size, entityResolve_);
+            if (can & pguard::kCanHealth)
+                engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t)>(EngineHash("VI_PED_HAS_HEALTH_COMPONENT"), &PedHasHealthComponent);
+            if (can & pguard::kCanMoney)
+                engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t)>(EngineHash("VI_PED_HAS_MONEY_COMPONENT"), &PedHasMoneyComponent);
         }
         SHVI_LOG("gta6: %s", rep.log.c_str());
         if (!rep.refused) {

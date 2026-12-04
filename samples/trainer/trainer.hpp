@@ -2204,6 +2204,11 @@ private:
     static std::int32_t VehicleCount(const char* name, const Ref& v) {
         return shvi::invoke<std::int32_t>(shvi::sdk::EngineHash(name), v.lo, v.hi);
     }
+    // VI_PED_HAS_HEALTH_COMPONENT / VI_PED_HAS_MONEY_COMPONENT: 1 when the game's own lookup finds the component the
+    // native uses. Without it the native faults while the game holds a lock, and the game froze (core vi_ped_guard.h).
+    static bool PedTakes(const char* check, const Ref& p) {
+        return shvi::invoke<std::int32_t>(shvi::sdk::EngineHash(check), p.lo, p.hi) == 1;
+    }
     // Two presses: the first reads how many trackers the car has and asks again; a second press within 5 s, in the
     // same car, removes them. The count is read again afterwards.
     void RemoveTracker(const Ctx& c) {
@@ -3553,11 +3558,12 @@ private:
                }).guess = true;
         {
             Feature& f = Toggle(C::Weapons, "weapon.oneshot", "One-shot kills (what you shoot at)",
-                                {"IS_PED_SHOOTING", "GET_PLAYER_INDEX", "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", "IS_ENTITY_A_PED", "SET_ENTITY_HEALTH"},
+                                {"IS_PED_SHOOTING", "GET_PLAYER_INDEX", "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", "IS_ENTITY_A_PED", "SET_ENTITY_HEALTH",
+                                 "VI_PED_HAS_HEALTH_COMPONENT"},
                                 Hold::Frame, [this](Ctx&, Feature& self) { LogShotToggle("one-shot kills", self, oneShotHits_); });
             f.tick = [this](Ctx& c, Feature&) {
                 const Ref t = ShotTarget(c);
-                if (!Valid(t) || !A::IS_ENTITY_A_PED(t)) return;
+                if (!Valid(t) || !A::IS_ENTITY_A_PED(t) || !PedTakes("VI_PED_HAS_HEALTH_COMPONENT", t)) return;
                 A::SET_ENTITY_HEALTH(t, 0, c.ped, false, false);  // health 0, the player as the source
                 LogShot("one-shot kill", oneShotHits_, t);
             };
@@ -4090,20 +4096,42 @@ private:
             // (runs 33, 52). 0x0B5C0583 is the mask shipped scripts pass most often (44 of 150 literal call sites).
             A::CLEAR_AREA(A::GET_ENTITY_COORDS(c.ped, true), Find("world.radius")->f, 0x0B5C0583);
         });  // confirmed in game with this mask (run 54: 4 vehicles within 80 m -> 0); what each bit clears is not known
-        Action(C::World, "world.killpeds", "Kill nearby pedestrians", {"SET_ENTITY_HEALTH", "GET_ENTITY_COORDS"}, [this, none](Ctx& c, Feature&) {
-            for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) A::SET_ENTITY_HEALTH(p, 0, none, false, false);
-        });
+        // SET_ENTITY_HEALTH faulted on one nearby ped and the game froze (2026-12-04): peds without the component it
+        // reads are left alone.
+        Action(C::World, "world.killpeds", "Kill nearby pedestrians", {"SET_ENTITY_HEALTH", "GET_ENTITY_COORDS", "VI_PED_HAS_HEALTH_COMPONENT"},
+               [this, none](Ctx& c, Feature&) {
+                   int killed = 0, skipped = 0;
+                   for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) {
+                       if (!PedTakes("VI_PED_HAS_HEALTH_COMPONENT", p)) {
+                           ++skipped;
+                           continue;
+                       }
+                       A::SET_ENTITY_HEALTH(p, 0, none, false, false);
+                       ++killed;
+                   }
+                   char b[160];
+                   std::snprintf(b, sizeof(b), "trainer: kill nearby pedestrians: %d killed, %d left alone (the game would fault on them)",
+                                 killed, skipped);
+                   Log(b);
+               });
         // There is no native for the player's balance. SET_PED_MONEY sets the cash a ped carries (a u16 on a ped
-        // component, so at most 65535): the idea is to rob or kill the ped and collect it. Tried in game: it faults and the game froze.
+        // component, so at most 65535): the idea is to rob or kill the ped and collect it. It faulted on 22 of 34 peds and
+        // the game froze (2026-11-29): the peds without that component are now left alone.
         Int(C::World, "world.pedcash", "Cash to put on nearby peds", {}, 65000, 1000, 65000, 1000, [](Ctx&, Feature&) {});
-        Action(C::World, "world.givepedcash", "Put cash on nearby pedestrians", {"SET_PED_MONEY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
-            int n = 0;
-            for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) {
-                A::SET_PED_MONEY(p, Find("world.pedcash")->i);
-                ++n;
-            }
-            Log("trainer: cash set on " + std::to_string(n) + " pedestrians");
-        }).blocked = "SET_PED_MONEY faulted on 22 of 34 peds and froze the game (2026-11-29)";
+        Action(C::World, "world.givepedcash", "Put cash on nearby pedestrians", {"SET_PED_MONEY", "GET_ENTITY_COORDS", "VI_PED_HAS_MONEY_COMPONENT"},
+               [this](Ctx& c, Feature&) {
+                   int n = 0, skipped = 0;
+                   for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) {
+                       if (!PedTakes("VI_PED_HAS_MONEY_COMPONENT", p)) {
+                           ++skipped;
+                           continue;
+                       }
+                       A::SET_PED_MONEY(p, Find("world.pedcash")->i);
+                       ++n;
+                   }
+                   Log("trainer: cash set on " + std::to_string(n) + " pedestrians, " + std::to_string(skipped) +
+                       " left alone (the game would fault on them)");
+               });
         // Deleting takes the address of a 16-byte reference and clears it (0x144AB70F0). The player's own
         // vehicle was not removed in run 55; these work on the entities around the player instead.
         Action(C::World, "world.deletevehicles", "Delete nearby vehicles", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
@@ -4203,12 +4231,16 @@ private:
             std::snprintf(b, sizeof(b), "trainer: position %.3f, %.3f, %.3f heading %.1f deg", p.x, p.y, p.z, A::GET_ENTITY_HEADING(c.Target()) * kRadToDeg);
             Log(b);
         });
-        Action(C::Misc, "misc.logcash", "Log cash carried (me and nearest ped)", {"GET_PED_MONEY", "GET_ENTITY_COORDS"}, [](Ctx& c, Feature&) {
-            auto near = Nearby(c, SHVI_ENTITY_PED, 30.0f, true);
-            std::string m = "trainer: cash carried: me " + std::to_string(A::GET_PED_MONEY(c.ped));
-            m += near.empty() ? ", no ped within 30 m" : ", nearest ped " + std::to_string(A::GET_PED_MONEY(near[0]));
-            Log(m);
-        });
+        // GET_PED_MONEY reads the component SET_PED_MONEY writes, without a check either: the nearest ped is checked.
+        Action(C::Misc, "misc.logcash", "Log cash carried (me and nearest ped)", {"GET_PED_MONEY", "GET_ENTITY_COORDS", "VI_PED_HAS_MONEY_COMPONENT"},
+               [](Ctx& c, Feature&) {
+                   auto near = Nearby(c, SHVI_ENTITY_PED, 30.0f, true);
+                   std::string m = "trainer: cash carried: me " + std::to_string(A::GET_PED_MONEY(c.ped));
+                   if (near.empty()) m += ", no ped within 30 m";
+                   else if (!PedTakes("VI_PED_HAS_MONEY_COMPONENT", near[0])) m += ", nearest ped carries no cash data";
+                   else m += ", nearest ped " + std::to_string(A::GET_PED_MONEY(near[0]));
+                   Log(m);
+               });
         Action(C::Misc, "misc.logmodel", "Log model of player and vehicle", {"GET_ENTITY_MODEL"}, [](Ctx& c, Feature&) {
             char b[128];
             std::snprintf(b, sizeof(b), "trainer: ped model 0x%llX, vehicle model 0x%llX (64-bit keys: use these in trainer_models.txt)",
