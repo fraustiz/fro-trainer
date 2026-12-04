@@ -53,6 +53,49 @@ struct HashName {
 };
 #include "trainer_data.inc"
 
+// Readable names for the weapon and weapon-collection hashes that trainer_data.inc (generated) shows in hex. They are
+// the labels VIctoryTrainer (Keel62155) matched to these hashes: weapons from the SaveRift GTA VI weapon catalog,
+// cross-checked with NotHGM's GTA VI hash database; collections from the collection tokens of that database. Two
+// values stay unresolved (0x6AF53031, 0xF739D07E). "Equip", "Discard", "Dropped", "Given" and "Default" are most
+// likely transaction reasons that scripts pass where a collection goes, not loadouts.
+struct HashLabel {
+    std::uint32_t hash;
+    const char* label;
+};
+inline constexpr HashLabel kWeaponLabels[] = {
+    {0x5595784Fu, "Unarmed"}, {0x5875B5DCu, "Klose K17"}, {0x9C7767FEu, "Arras Bullhead"}, {0x9F8BDBF9u, "Searchlight"},
+    {0x9B877501u, "Vom Feuer VF5"}, {0x298D4E30u, "Duke 556"}, {0xEBA4BBDEu, "Flashlight"}, {0xD17E2826u, "Metal Detector"},
+    {0x74FBF8D2u, "Mini-Golf Putter"}, {0x0555971Du, "Spray Chemicals"}, {0xF238661Cu, "Fortune & Son Moreland 850"},
+    {0x5AAE9333u, "Machine Gun"}, {0x13A8DC79u, "Fortune & Son Laird 350"}, {0x25EAE03Cu, "Sticky Bomb"}, {0x59AF43D5u, "Spray"},
+    {0xF591E1D5u, "Coil Shocker"}, {0x0208AC5Fu, "Golf Driver"}, {0x1D1EABBBu, "Golf Putter"}, {0x2B14D923u, "Golf Iron"},
+    {0x6D3C24F6u, "Golf Wedge"}, {0xD39BACD9u, "Crowbar"}, {0xE9578D10u, "Brass Knuckles"}, {0x241C85A2u, "Wortham W-10"},
+    {0x517AB3F0u, "Molotov"}, {0x25DCBACCu, "Pool Cue"}, {0x5DD5E66Du, "Kozlov KZ-59"}, {0xA0F6D6A7u, "Scorpio Nipper .38"},
+    {0x362C337Eu, "Girardi ES9"}, {0x6EE185ACu, "Mason & Keen Longshot"}, {0xA120AF7Bu, "High-Tech Binoculars"},
+    {0xA6023444u, "Camera"}, {0xF6F083A9u, "Fairview FF-50"}, {0x163B0DF6u, "Tank Cannon"}, {0x29E48687u, "Baseball Bat"},
+    {0x2F824957u, "Fairview FF-SR"}, {0x4E585B87u, "Missiles"}, {0x6B992EEEu, "Knife"}, {0x85E41350u, "Manure Spray"},
+    {0xCECD88ABu, "Arras Flasher"}, {0x1F1A340Cu, "Fillet Knife"}, {0x817F229Bu, "Zhang Wu Type 9"}, {0x42A2194Au, "Schlamm DW-9"},
+    {0x82ACE2D4u, "Flash Grenade"}, {0xC24E18BFu, "Frag Grenade"}, {0xF2FB85F4u, "Goodwin LMG 6"},
+};
+inline constexpr HashLabel kCollectionLabels[] = {
+    {0x066532DDu, "Loadout (type)"}, {0xAFEF2A99u, "Default Loadout"}, {0x8DB35C42u, "Mission Pistol"},
+    {0xADBC0C67u, "Police Officer"}, {0x9D5558E1u, "Fists or Knife"}, {0x34C4B39Fu, "Mission Pistol (Unequipped)"},
+    {0x8085641Cu, "Kingfisher - One-Handed"}, {0xF2B974F6u, "SWAT"}, {0x3B8F078Au, "Melee"},
+    {0x9311DED4u, "Pistol (Chance of Knife)"}, {0x836BDE17u, "Kolt - One-Handed"}, {0x6741638Eu, "Guardia - One-Handed (Equipped)"},
+    {0xA44FE437u, "Final Chapter Pistol"}, {0x514C6E15u, "Kingfisher - Two-Handed (Equipped)"}, {0xAD8484F0u, "Criminal"},
+    {0xF522A594u, "Guardia - One-Handed"}, {0x1C4D8EFBu, "PLN Date - Two-Handed"}, {0x70485B49u, "Deputy Armoury"},
+    {0x73AE481Au, "Raina (Tail Mission)"}, {0x42602354u, "Kolt - Two-Handed Auto (Equipped)"}, {0xA0C88F2Du, "Kordell Magnum"},
+    {0xB7180766u, "Mission Assault"}, {0xD7708FADu, "Bodybuilder Pistol"}, {0xEDB7C986u, "PTT - One-Handed"},
+    {0x0CA721B8u, "Guardia Guard - Two-Handed (Equipped)"}, {0xC2BB4AFAu, "Equip"}, {0xA56B09F2u, "Discard"},
+    {0x8C646009u, "Dropped"}, {0x931119C0u, "Given"}, {0xE4DF46D5u, "Default"},
+};
+// The readable name of a table entry, or the table's own name (hex when unresolved).
+template <std::size_t N>
+inline const char* LabelOf(const HashLabel (&labels)[N], const HashName& h) {
+    for (const auto& l : labels)
+        if (l.hash == h.hash) return l.label;
+    return h.name;
+}
+
 // Reads and writes of script objects the trainer does not own (the experimental task features). On MSVC
 // they run under SEH; elsewhere there is no portable fault guard yet, so they are refused (return false)
 // and those features report "unreadable" instead of risking a crash.
@@ -561,6 +604,7 @@ struct Ctx {
     Ref ped{};             // player ped
     Ref veh{};             // vehicle the player uses, or zero
     bool inVehicle = false;
+    bool menuOpen = false; // the trainer's menu is open (Tick's argument)
     std::uint32_t nowMs = 0;
     float dt = 0.0f;
     Ref Target() const { return inVehicle ? veh : ped; }  // what "teleport me" moves
@@ -706,12 +750,14 @@ public:
         return f.label;
     }
 
-    // Per frame, from a script fiber.
-    void Tick() {
+    // Per frame, from a script fiber. menuOpen: whether the plugin's menu is open (held controls stay off then).
+    void Tick(bool menuOpen = false) {
         std::uint32_t now = clock_();
         ctx_.dt = lastTick_ ? (now - lastTick_) / 1000.0f : 0.0f;
         ctx_.nowMs = now;
+        ctx_.menuOpen = menuOpen;
         lastTick_ = now;
+        ++frame_;
         if (favDirty_) RefillFavorites();  // here, not in the menu callback that changed them
         if (!haveCore_) return;
         ctx_.ped = A::PLAYER_PED_ID();
@@ -738,6 +784,7 @@ public:
         StepRetry();
         StepReveal();
         StepCollectionScan();
+        StepEnginePower();
         StepRadioLog(now);
         StepSeat(now);
         StepEngineTeleport(now);
@@ -825,14 +872,18 @@ public:
             {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.banklevel", "player.bankfill"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
-            {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.givecount", "weapon.give",
-                                     "weapon.giveall", "weapon.drop", "weapon.hide", "weapon.keepdrop"}},
+            {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.findcollection",
+                                     "weapon.cancelcollection", "weapon.givecount", "weapon.give", "weapon.giveall", "weapon.drop",
+                                     "weapon.hide", "weapon.keepdrop", "weapon.allowinputs"}},
+            {C::Weapons, "Shooting", {"weapon.oneshot", "weapon.explosive"}},
             {C::Vehicle, "Condition", {"veh.repair", "veh.autorepair", "veh.god", "veh.clean", "veh.fixtyres", "veh.bursttyres",
                                        "veh.extinguish", "veh.explode", "veh.delete"}},
             {C::Vehicle, "Driving", {"veh.engine", "veh.boostspeed", "veh.boost", "veh.stop", "veh.power", "veh.maxspeed", "veh.steerbias",
                                      "veh.handbrake", "veh.burnout", "veh.flip", "veh.launch", "veh.nogravity", "veh.seatbelt"}},
             {C::Vehicle, "Lights and doors", {"veh.lights", "veh.fullbeam", "veh.hazards", "veh.interiorlight", "veh.alarm", "veh.locks",
                                               "veh.opendoors", "veh.closedoors", "veh.breakdoors"}},
+            {C::Vehicle, "Paint", {"veh.paintprimary", "veh.paintsecondary", "veh.paint"}},
+            {C::Vehicle, "Tracker", {"veh.trackerlist", "veh.removetracker"}},
             {C::Vehicle, "Personal vehicle", {"veh.jasonpersonal"}},
             {C::Spawn, "Story characters", {"spawn.character", "spawn.charspawn", "spawn.charlist", "spawn.charinfo", "spawn.charbring",
                                             "spawn.chardespawn"}},
@@ -892,13 +943,20 @@ public:
         if (!f.available) return kTagNa;
         return settings.allowExperimental ? kTagExp : kTagLocked;
     }
+    // What a feature can change for good (the save): shown even when the feature is experimental.
+    static const char* RiskNote(const Feature& f) {
+        if (f.id == "veh.jasonpersonal") return "Replacing Jason's vehicle can remove his previous car from the garage.";
+        if (f.id == "veh.removetracker") return "Changes the car for good: a car you keep is saved without its tracker. Back up your save first.";
+        if (f.id == "veh.paint") return "Writes the car's colours directly; the next save may keep them. Back up your save first.";
+        return nullptr;
+    }
     // The footer line for a feature: why it is unavailable, or what to expect.
     std::string Hint(const Feature& f) const {
         if (f.blocked && !settings.runBlocked) return std::string("Blocked: ") + f.blocked;
         if (!f.available) return f.missing.empty() ? "Not available in this build" : "Needs " + f.missing;
         if (f.experimental && !settings.allowExperimental) return "Experimental: switched off for this run";
+        if (const char* risk = RiskNote(f)) return f.experimental ? std::string("Experimental, not tried in game. ") + risk : risk;
         if (f.experimental) return std::string("Experimental: ") + (f.guess ? "an argument is assumed" : "native names are unconfirmed");
-        if (f.id == "veh.jasonpersonal") return "Replacing Jason's vehicle can remove his previous car from the garage.";
         return {};
     }
 
@@ -907,8 +965,8 @@ public:
         using shvi::ui::Page;
         static const char* const kTitles[] = {"Player", "Weapons", "Vehicle", "Spawn", "Teleport", "Time", "Weather", "World", "Misc"};
         static const char* const kHints[] = {"Health, wanted level, abilities, movement",
-                                             "Ammo, weapon collections, equip",
-                                             "The vehicle you are in: repair, handling, lights, doors",
+                                             "Ammo, loadouts, equip, shooting",
+                                             "The vehicle you are in: repair, handling, lights, doors, paint, tracker",
                                              "Story characters, models, nearby entities",
                                              "Waypoint, slots, coordinates, no-clip",
                                              "Clock, presets, game speed",
@@ -1028,6 +1086,17 @@ private:
             if (h.hash) f.options.emplace_back(h.name);
         if (f.options.empty()) f.options.emplace_back("(none)");
         f.run = std::move(run);
+        return f;
+    }
+    // The same, with readable names where the table only has hex.
+    template <std::size_t N, std::size_t M>
+    Feature& Choice(Category c, const char* id, const char* label, std::vector<const char*> needs, const HashName (&tbl)[N],
+                    const HashLabel (&labels)[M], std::function<void(Ctx&, Feature&)> run) {
+        Feature& f = Choice(c, id, label, std::move(needs), tbl, std::move(run));
+        f.options.clear();
+        for (const auto& h : tbl)
+            if (h.hash) f.options.emplace_back(LabelOf(labels, h));
+        if (f.options.empty()) f.options.emplace_back("(none)");
         return f;
     }
     Feature& ChoiceList(Category c, const char* id, const char* label, std::vector<const char*> needs,
@@ -1633,44 +1702,259 @@ private:
                       (unsigned long long)q[8], (unsigned long long)q[9], (unsigned long long)q[10], (unsigned long long)q[11]);
         Log(d);
     }
-    // After a creation request: look for a new entity of that model near the requested point, for 90 s.
+    // Loadout search (weapon.bestcollection, weapon.findcollection). A collection replaces the ped's weapons (seen in
+    // game, run 47: 1 -> 2 -> 4 -> 2 listed weapons) and they arrive some seconds after the call (0.5 s read nothing,
+    // run 48). So each collection is applied in turn, five seconds apart, and the listed weapons the ped then has are
+    // compared with those it had just before that collection. Unarmed is not counted. A collection qualifies only when
+    // it gave at least one listed weapon the ped did not have just before; the one that leaves the most listed weapons
+    // wins (the first on a tie) and is applied again at the end. Looking for one weapon stops at the first collection
+    // that gives it. These rules are VIctoryTrainer's (GPL-3.0-or-later), written again here.
     struct CollectionScan {
         bool active = false;
-        int index = -1, best = -1, bestCount = -1;
-        std::uint32_t next = 0;
+        Ref player{};                // whose weapons are replaced: the search stops when the player changes
+        std::uint32_t wanted = 0;    // the weapon looked for, 0 = the largest loadout
+        int index = -1, best = -1, bestCount = 0;
+        std::uint32_t next = 0;      // when the collection applied last can be read
+        std::uint64_t before = 0;    // listed weapons (bit i = kWeapons[i]) just before that collection
     };
+    static constexpr std::uint32_t kUnarmed = 0x5595784Fu;
+    static constexpr std::uint32_t kLoadoutType = 0x066532DDu;  // the type argument scripts pass ("LoadOut"), not a collection
+    static_assert(std::size(kWeapons) <= 64, "one bit per listed weapon");
     CollectionScan scan_;
-    int CountListedWeapons(const Ref& ped) {
+    std::uint64_t ListedWeapons(const Ref& ped) {
+        std::uint64_t got = 0;
+        for (std::size_t i = 0; i < std::size(kWeapons); ++i)
+            if (kWeapons[i].hash != kUnarmed && A::HAS_PED_GOT_WEAPON(ped, kWeapons[i].hash, 0, false)) got |= std::uint64_t{1} << i;
+        return got;
+    }
+    static int Bits(std::uint64_t v) {
         int n = 0;
-        for (const HashName& w : kWeapons) n += A::HAS_PED_GOT_WEAPON(ped, w.hash, 0, false) ? 1 : 0;
+        for (; v; v &= v - 1) ++n;
         return n;
     }
-    void StepCollectionScan() {
-        if (!scan_.active || ctx_.nowMs < scan_.next || !Valid(ctx_.ped)) return;
-        const int total = static_cast<int>(std::size(kWeaponCollections));
-        char b[160];
-        if (scan_.index >= 0 && scan_.index < total) {  // result of the collection applied last time
-            int n = CountListedWeapons(ctx_.ped);
-            std::snprintf(b, sizeof(b), "trainer: collection %d %s (0x%08X): %d listed weapons", scan_.index, kWeaponCollections[scan_.index].name,
-                          kWeaponCollections[scan_.index].hash, n);
-            Log(b);
-            if (n > scan_.bestCount) { scan_.bestCount = n; scan_.best = scan_.index; }
-        }
-        ++scan_.index;
-        while (scan_.index < total && kWeaponCollections[scan_.index].hash == 0x066532DDu) ++scan_.index;  // the type constant, not a collection
-        if (scan_.index < total) {
-            A::_GIVE_WEAPON_COLLECTION_TO_PED(ctx_.ped, kWeaponCollections[scan_.index].hash, 0x066532DDu);
-            scan_.next = ctx_.nowMs + 5000;  // the weapons arrive some seconds after the call (0.5 s read nothing, run 48)
+    static const char* WeaponName(std::uint32_t hash) {
+        for (const HashName& w : kWeapons)
+            if (w.hash == hash) return LabelOf(kWeaponLabels, w);
+        return "that weapon";
+    }
+    static std::uint64_t WeaponBit(std::uint32_t hash) {
+        for (std::size_t i = 0; i < std::size(kWeapons); ++i)
+            if (kWeapons[i].hash == hash) return std::uint64_t{1} << i;
+        return 0;
+    }
+    void StartCollectionScan(const Ctx& c, std::uint32_t wanted) {
+        if (scan_.active) {
+            Notify("A loadout search is already running (Stop loadout search ends it).");
             return;
         }
-        scan_.active = false;
-        if (scan_.best >= 0) {
-            A::_GIVE_WEAPON_COLLECTION_TO_PED(ctx_.ped, kWeaponCollections[scan_.best].hash, 0x066532DDu);
-            std::snprintf(b, sizeof(b), "trainer: largest collection is %d %s with %d listed weapons; applied", scan_.best,
-                          kWeaponCollections[scan_.best].name, scan_.bestCount);
+        if (wanted == kUnarmed || (wanted && A::HAS_PED_GOT_WEAPON(c.ped, wanted, 0, false))) {
+            Notify(std::string("You already have ") + WeaponName(wanted) + ": no search needed.");
+            return;
+        }
+        scan_ = CollectionScan{};
+        scan_.active = true;
+        scan_.player = c.ped;
+        scan_.wanted = wanted;
+        scan_.next = c.nowMs;
+        Notify(wanted ? std::string("Looking for a loadout with ") + WeaponName(wanted) + ": this replaces your weapons."
+                      : std::string("Trying every loadout: this replaces your weapons."));
+        Log("trainer: loadout search: one loadout every 5 s, about 2.5 minutes in all");
+    }
+    void StopCollectionScan(const std::string& why) {
+        scan_ = CollectionScan{};
+        Notify("Loadout search stopped: " + why + ".");
+    }
+    void StepCollectionScan() {
+        if (!scan_.active || ctx_.nowMs < scan_.next) return;
+        if (!Same(scan_.player, ctx_.ped) || !exists_("_GIVE_WEAPON_COLLECTION_TO_PED") || !exists_("HAS_PED_GOT_WEAPON")) {
+            StopCollectionScan("the player or the game's natives changed");
+            return;
+        }
+        const int total = static_cast<int>(std::size(kWeaponCollections));
+        const std::uint64_t now = ListedWeapons(ctx_.ped);
+        char b[256];
+        if (scan_.index >= 0 && scan_.index < total) {  // what the collection applied last time gave
+            const HashName& col = kWeaponCollections[scan_.index];
+            const std::uint64_t gained = now & ~scan_.before, lost = scan_.before & ~now;
+            std::snprintf(b, sizeof(b), "trainer: loadout %d %s (0x%08X): %d listed weapons, %d gained, %d lost", scan_.index,
+                          LabelOf(kCollectionLabels, col), col.hash, Bits(now), Bits(gained), Bits(lost));
             Log(b);
+            if (scan_.wanted && (now & WeaponBit(scan_.wanted))) {
+                Notify(std::string(WeaponName(scan_.wanted)) + " found in the loadout " + LabelOf(kCollectionLabels, col) + ".");
+                scan_ = CollectionScan{};
+                return;
+            }
+            if (gained && Bits(now) > scan_.bestCount) {
+                scan_.bestCount = Bits(now);
+                scan_.best = scan_.index;
+            }
+        }
+        const int last = scan_.index;
+        do ++scan_.index;
+        while (scan_.index < total && kWeaponCollections[scan_.index].hash == kLoadoutType);
+        if (scan_.index < total) {
+            scan_.before = now;
+            A::_GIVE_WEAPON_COLLECTION_TO_PED(ctx_.ped, kWeaponCollections[scan_.index].hash, kLoadoutType);
+            scan_.next = ctx_.nowMs + 5000;
+            return;
+        }
+        if (scan_.wanted) Log(std::string("trainer: loadout search: no loadout gave ") + WeaponName(scan_.wanted));
+        if (scan_.best >= 0) {
+            const HashName& col = kWeaponCollections[scan_.best];
+            if (scan_.best != last) A::_GIVE_WEAPON_COLLECTION_TO_PED(ctx_.ped, col.hash, kLoadoutType);  // the last one is still on
+            std::snprintf(b, sizeof(b), "Largest loadout with a new weapon: %s (%d listed weapons)%s.", LabelOf(kCollectionLabels, col),
+                          scan_.bestCount, scan_.best != last ? ", applied again" : "");
+            Notify(scan_.wanted ? std::string(WeaponName(scan_.wanted)) + " not found. " + b : std::string(b));
+        } else {
+            Notify(scan_.wanted ? std::string(WeaponName(scan_.wanted)) + " not found; no loadout gave a new weapon."
+                                : std::string("No loadout gave a listed weapon you did not have."));
+        }
+        scan_ = CollectionScan{};
+    }
+
+    // veh.power: the multiplier is held every frame while it is above x1 and the player is in a vehicle.
+    static float EnginePower(int choice) {
+        static const float kPower[] = {1.0f, 2.0f, 5.0f, 10.0f, 25.0f, 50.0f};
+        return choice > 0 && choice < static_cast<int>(std::size(kPower)) ? kPower[choice] : 1.0f;
+    }
+    void StepEnginePower() {
+        Feature* f = Find("veh.power");
+        if (!f || f->i <= 0 || !ctx_.inVehicle || !Usable(*f)) return;
+        A::SET_VEHICLE_CHEAT_POWER_INCREASE(ctx_.veh, EnginePower(f->i));
+    }
+
+    // Explosive bullets and one-shot kills act on the entity the player shoots at: while IS_PED_SHOOTING, the game says
+    // what the player free-aims at. ViceHook's way (MIT, seen working in game by its author on 2026-11-30): it acts on
+    // the aimed entity, not where the bullet lands. Read once per frame for both toggles.
+    Ref ShotTarget(const Ctx& c) {
+        if (shotFrame_ == frame_) return shot_;
+        shotFrame_ = frame_;
+        shot_ = Ref{};
+        if (!A::IS_PED_SHOOTING(c.ped)) return shot_;
+        alignas(16) Ref target{};  // the native writes the entity's 16-byte reference here
+        if (A::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(A::GET_PLAYER_INDEX(), shvi_p2u(&target)) && Valid(target) && !Same(target, c.ped) &&
+            !Same(target, c.veh))
+            shot_ = target;
+        return shot_;
+    }
+    // Logs the first hits after a toggle is switched on, and the total when it goes off.
+    void LogShot(const char* what, int& hits, const Ref& t) {
+        if (++hits > 3) return;
+        char b[128];
+        std::snprintf(b, sizeof(b), "trainer: %s: target %llX:%llX", what, static_cast<unsigned long long>(t.lo),
+                      static_cast<unsigned long long>(t.hi));
+        Log(b);
+    }
+    void LogShotToggle(const char* what, const Feature& f, int& hits) {
+        char b[128];
+        if (f.on) std::snprintf(b, sizeof(b), "trainer: %s on: acts on what you aim at while you shoot", what);
+        else std::snprintf(b, sizeof(b), "trainer: %s off after %d hit(s)", what, hits);
+        Log(b);
+        hits = 0;
+    }
+
+    // ------------------------------------------------ the vehicle's items and paint (vi_vehicle_items.h in the core)
+    static const char* VehicleItemsError(std::int64_t rc) {
+        switch (rc) {
+            case -1: return "not available in this game build";
+            case -2: return "this is not a vehicle the game knows";
+            case -3: return "the game keeps no items or paint for this vehicle";
+            case -4: return "the car's data could not be read";
+            case -5: return "the game faulted (caught); nothing more was done";
+            case -6: return "the game kept the tracker";
+            case -7: return "asked outside the game's script thread";
+            case -9: return "an item that is not a known tracker fills the tracker slot; nothing was removed";
+            default: return "unexpected answer";
         }
     }
+    static std::int32_t VehicleCount(const char* name, const Ref& v) {
+        return shvi::invoke<std::int32_t>(shvi::sdk::EngineHash(name), v.lo, v.hi);
+    }
+    // Two presses: the first reads how many trackers the car has and asks again; a second press within 5 s, in the
+    // same car, removes them. The count is read again afterwards.
+    void RemoveTracker(const Ctx& c) {
+        const Ref asked = trackerConfirm_;
+        trackerConfirm_ = Ref{};
+        if (!c.inVehicle) {
+            Notify("Get in the car first.");
+            return;
+        }
+        const std::int32_t before = VehicleCount("VI_VEHICLE_TRACKER_COUNT", c.veh);
+        if (before < 0) {
+            Notify(std::string("Tracker: ") + VehicleItemsError(before) + ".");
+            return;
+        }
+        if (before == 0) {
+            Notify("No tracker on this car.");
+            return;
+        }
+        if (!Same(asked, c.veh) || c.nowMs - trackerConfirmAt_ > 5000) {
+            trackerConfirm_ = c.veh;
+            trackerConfirmAt_ = c.nowMs;
+            Notify(std::to_string(before) + " tracker(s) on this car. Select Remove tracker again within 5 s to remove it (changes your save).");
+            return;
+        }
+        const std::int32_t removed = VehicleCount("VI_VEHICLE_REMOVE_TRACKERS", c.veh);
+        const std::int32_t after = VehicleCount("VI_VEHICLE_TRACKER_COUNT", c.veh);
+        char b[160];
+        std::snprintf(b, sizeof(b), "trainer: tracker: %d before, removal returned %d, %d after (read back)", before, removed, after);
+        Log(b);
+        if (removed < 0) Notify(std::string("Tracker not removed: ") + VehicleItemsError(removed) + ".");
+        else if (after == 0) Notify("Tracker removed (read back: none left). Back up your save before you save the game.");
+        else Notify(std::to_string(removed) + " tracker(s) removed, but " + (after < 0 ? std::string("the count cannot be read again")
+                                                                                    : std::to_string(after) + " still read back") + ".");
+    }
+
+    struct PaintPreset {
+        const char* name;
+        std::uint32_t rgb;
+    };
+    static const std::vector<PaintPreset>& PaintPresets() {
+        static const std::vector<PaintPreset> kPresets = {
+            {"Black", 0x0A0A0A}, {"Graphite", 0x2B2B2E}, {"Silver", 0xA8ABB0}, {"White", 0xF2F2F2}, {"Red", 0xB01010},
+            {"Orange", 0xE0600A}, {"Yellow", 0xF0C010}, {"Green", 0x1E7A2E}, {"Blue", 0x1640B0}, {"Navy", 0x101E46},
+            {"Purple", 0x5A1E8C}, {"Pink", 0xE0559A},
+        };
+        return kPresets;
+    }
+    static std::vector<std::string> PaintOptions() {
+        std::vector<std::string> o{"Unchanged"};
+        for (const PaintPreset& p : PaintPresets()) o.emplace_back(p.name);
+        return o;
+    }
+    // Writes the colours picked above (the core marks the paint changed), each read before and after.
+    void ApplyPaint(const Ctx& c) {
+        if (!c.inVehicle) {
+            Notify("Get in the car first.");
+            return;
+        }
+        const char* const which[] = {"primary", "secondary"};
+        const int picked[] = {Find("veh.paintprimary")->i, Find("veh.paintsecondary")->i};
+        int done = 0, failed = 0;
+        std::int64_t error = 0;
+        for (int k = 0; k < 2; ++k) {
+            if (picked[k] <= 0 || picked[k] > static_cast<int>(PaintPresets().size())) continue;
+            const PaintPreset& p = PaintPresets()[static_cast<std::size_t>(picked[k] - 1)];
+            const auto get = shvi::sdk::EngineHash("VI_VEHICLE_GET_PAINT");
+            const std::int64_t old = shvi::invoke<std::int64_t>(get, c.veh.lo, c.veh.hi, k);
+            const std::int32_t rc = shvi::invoke<std::int32_t>(shvi::sdk::EngineHash("VI_VEHICLE_SET_PAINT"), c.veh.lo, c.veh.hi, k, p.rgb);
+            const std::int64_t now = shvi::invoke<std::int64_t>(get, c.veh.lo, c.veh.hi, k);
+            char b[192];
+            std::snprintf(b, sizeof(b), "trainer: paint %s %s 0x%06X: before %s0x%06llX, set returned %d, read back %s0x%06llX", which[k], p.name,
+                          p.rgb, old < 0 ? "-" : "", static_cast<unsigned long long>(old < 0 ? -old : old), rc, now < 0 ? "-" : "",
+                          static_cast<unsigned long long>(now < 0 ? -now : now));
+            Log(b);
+            if (rc == 1 && now == static_cast<std::int64_t>(p.rgb)) ++done;
+            else {
+                ++failed;
+                error = rc < 0 ? rc : now < 0 ? now : 0;
+            }
+        }
+        if (!done && !failed) Notify("Pick a primary or a secondary colour first.");
+        else if (failed) Notify(std::string("Paint not applied: ") + VehicleItemsError(error) + ".");
+        else Notify("Paint written (read back). If the car keeps its old look, it changes once the game loads the car again.");
+    }
+    // After a creation request: look for a new entity of that model near the requested point, for 90 s.
     struct SpawnWatch {
         bool active = false;
         std::uint32_t kind = 0;
@@ -2289,23 +2573,29 @@ private:
                    if (w) A::SET_AMMO_IN_CLIP(c.ped, w, A::GET_MAX_AMMO_IN_CLIP(c.ped, w));
                });
         Choice(C::Weapons, "weapon.collection", "Give weapon collection", {"_GIVE_WEAPON_COLLECTION_TO_PED"}, kWeaponCollections,
-               [](Ctx& c, Feature& f) {
+               kCollectionLabels, [this](Ctx& c, Feature& f) {
+                   if (scan_.active) StopCollectionScan("a loadout was picked by hand");
                    // scripts call it as (ped, collection, 0x066532DD "LoadOut")
                    std::uint32_t h = HashAt(kWeaponCollections, f.i);
                    if (h) A::_GIVE_WEAPON_COLLECTION_TO_PED(c.ped, h, 0x066532DDu);
                }).checked = "runs 47, 50 and 2026-11-26: the listed weapons change with each collection (1 to 4)";
-        // A collection replaces the ped's weapons (seen in game, run 47: 1 -> 2 -> 4 -> 2 listed weapons). This
-        // applies each collection in turn, counts the listed weapons the ped then has,
-        // logs the table and ends on the largest one. Five seconds apart: the weapons arrive late.
-        Action(C::Weapons, "weapon.bestcollection", "Give the largest weapon collection",
-               {"_GIVE_WEAPON_COLLECTION_TO_PED", "HAS_PED_GOT_WEAPON"}, [this](Ctx&, Feature&) {
-                   scan_ = CollectionScan{};
-                   scan_.active = true;
-                   Log("trainer: trying every weapon collection");
-               }).checked = "2026-11-26: scanned all collections, applied the largest (4 listed weapons)";
-        Choice(C::Weapons, "weapon.equip", "Equip weapon", {"SET_CURRENT_PED_WEAPON"}, kWeapons, [](Ctx& c, Feature& f) {
+        // Loadout search (StepCollectionScan). The plain version (every collection, the most listed weapons, Unarmed
+        // counted) was seen in game on 2026-11-26: it scanned all collections and applied the largest (4 listed weapons).
+        // The rules changed since (a new weapon is needed, Unarmed is not counted), so it is experimental again.
+        Action(C::Weapons, "weapon.bestcollection", "Apply the largest loadout (replaces weapons)",
+               {"_GIVE_WEAPON_COLLECTION_TO_PED", "HAS_PED_GOT_WEAPON"}, [this](Ctx& c, Feature&) { StartCollectionScan(c, 0); });
+        Choice(C::Weapons, "weapon.equip", "Equip weapon", {"SET_CURRENT_PED_WEAPON"}, kWeapons, kWeaponLabels, [](Ctx& c, Feature& f) {
             std::uint32_t h = HashAt(kWeapons, f.i);
             if (h) A::SET_CURRENT_PED_WEAPON(c.ped, h, true, 0, false, false, 4);
+        });
+        Action(C::Weapons, "weapon.findcollection", "Find a loadout with the weapon selected above (replaces weapons)",
+               {"_GIVE_WEAPON_COLLECTION_TO_PED", "HAS_PED_GOT_WEAPON"}, [this](Ctx& c, Feature&) {
+                   const std::uint32_t h = HashAt(kWeapons, Find("weapon.equip")->i);
+                   if (h) StartCollectionScan(c, h);
+               });
+        Action(C::Weapons, "weapon.cancelcollection", "Stop loadout search", {}, [this](Ctx&, Feature&) {
+            if (scan_.active) StopCollectionScan("the loadout applied last is kept");
+            else Notify("No loadout search is running.");
         });
         Int(C::Weapons, "weapon.givecount", "Give: count", {}, 1, 1, 10, 1, [](Ctx&, Feature&) {});
         Action(C::Weapons, "weapon.give", "Give the weapon selected above (async)", {"VI_GIVE_ITEM_TO_PED_ASYNC"}, [this](Ctx& c, Feature&) {
@@ -2337,6 +2627,42 @@ private:
                });
         Toggle(C::Weapons, "weapon.keepdrop", "Keep weapons when dead", {"SET_PED_DROPS_WEAPONS_WHEN_DEAD"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::SET_PED_DROPS_WEAPONS_WHEN_DEAD(c.ped, 0, !f.on); });
+        // Some missions keep the weapon wheel, quick equip, aim and fire off on foot (DISABLE_CONTROL_ACTION every
+        // frame); enabling them again each frame lets them through (VIctoryTrainer's toggle, GPL-3.0-or-later, written
+        // again here). Never while the menu is open (the menu itself turns attack and aim off) or in a vehicle; nothing
+        // to undo when it goes off. INPUT_AIM and INPUT_ATTACK are names scripts use in this build; the wheel and
+        // quick-equip names are not confirmed (a name the game does not know does nothing).
+        Toggle(C::Weapons, "weapon.allowinputs", "Allow restricted weapon controls", {"ENABLE_CONTROL_ACTION"}, Hold::Frame,
+               [](Ctx& c, Feature& f) {
+                   if (!f.on || c.menuOpen || c.inVehicle) return;
+                   static const std::uint32_t kRestricted[] = {HashName32("INPUT_OPEN_WHEEL_MENU"), HashName32("INPUT_QUICK_EQUIP_ITEM"),
+                                                               HashName32("INPUT_AIM"), HashName32("INPUT_ATTACK")};
+                   for (std::uint32_t action : kRestricted) A::ENABLE_CONTROL_ACTION(0, action, false);
+               }).guess = true;
+        {
+            Feature& f = Toggle(C::Weapons, "weapon.oneshot", "One-shot kills (what you shoot at)",
+                                {"IS_PED_SHOOTING", "GET_PLAYER_INDEX", "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", "IS_ENTITY_A_PED", "SET_ENTITY_HEALTH"},
+                                Hold::Frame, [this](Ctx&, Feature& self) { LogShotToggle("one-shot kills", self, oneShotHits_); });
+            f.tick = [this](Ctx& c, Feature&) {
+                const Ref t = ShotTarget(c);
+                if (!Valid(t) || !A::IS_ENTITY_A_PED(t)) return;
+                A::SET_ENTITY_HEALTH(t, 0, c.ped, false, false);  // health 0, the player as the source
+                LogShot("one-shot kill", oneShotHits_, t);
+            };
+            f.guess = true;  // ViceHook's arguments (source = the player, both flags false), not checked in this trainer
+        }
+        {
+            Feature& f = Toggle(C::Weapons, "weapon.explosive", "Explosive bullets (what you shoot at)",
+                                {"IS_PED_SHOOTING", "GET_PLAYER_INDEX", "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT", "GET_ENTITY_COORDS", "ADD_EXPLOSION"},
+                                Hold::Frame, [this](Ctx&, Feature& self) { LogShotToggle("explosive bullets", self, explosiveHits_); });
+            f.tick = [this](Ctx& c, Feature&) {
+                const Ref t = ShotTarget(c);
+                if (!Valid(t)) return;
+                A::ADD_EXPLOSION(A::GET_ENTITY_COORDS(t, false), 2, 1.0f, true, false, 0.5f);
+                LogShot("explosive bullet", explosiveHits_, t);
+            };
+            f.guess = true;  // explosion type 2 (ViceHook's); what each type is in GTA VI is not known
+        }
 
         // ============================================================ VEHICLE
         Action(C::Vehicle, "veh.repair", "Repair",
@@ -2454,10 +2780,17 @@ private:
             if (!c.inVehicle) return;
             for (int d = 0; d < 6; ++d) A::SET_VEHICLE_DOOR_BROKEN(c.veh, d, false);
         });
-        Float(C::Vehicle, "veh.power", "Engine power boost", {"SET_VEHICLE_CHEAT_POWER_INCREASE"}, 1.0f, 0.5f, 10.0f, 0.5f,
-              [](Ctx& c, Feature& f) {
-                  if (c.inVehicle) A::SET_VEHICLE_CHEAT_POWER_INCREASE(c.veh, f.f);
-              });
+        // The game's power cheat. ViceHook (MIT) sets it every frame and saw it work in game on 2026-11-30, with these
+        // multipliers; StepEnginePower holds it the same way (this row used to set it once, never checked). x1 sets the
+        // car back once.
+        ChoiceList(C::Vehicle, "veh.power", "Engine power", {"SET_VEHICLE_CHEAT_POWER_INCREASE"}, {"x1 (normal)", "x2", "x5", "x10", "x25", "x50"},
+                   [](Ctx& c, Feature& f) {
+                       if (c.inVehicle) A::SET_VEHICLE_CHEAT_POWER_INCREASE(c.veh, EnginePower(f.i));
+                       char b[96];
+                       std::snprintf(b, sizeof(b), "trainer: engine power x%.0f%s", EnginePower(f.i),
+                                     f.i > 0 ? ", held every frame while you drive" : "");
+                       Log(b);
+                   });
         Float(C::Vehicle, "veh.maxspeed", "Top speed limit (m/s)", {"SET_VEHICLE_MAX_SPEED"}, 80.0f, 5.0f, 300.0f, 5.0f,
               [](Ctx& c, Feature& f) {
                   if (c.inVehicle) A::SET_VEHICLE_MAX_SPEED(c.veh, f.f);
@@ -2472,6 +2805,27 @@ private:
                    A::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER(c.veh, true);
                    A::SET_VEHICLE_IS_STOLEN(c.veh, false);
                });
+        // The car's items and paint, through the core's VI_VEHICLE_* functions (src/games/gta6/vi_vehicle_items.h): the
+        // tracker is an item the game fits to the car (key joaat("advanced_tracker"), slot joaat("tracker"), read in the
+        // running game on 2026-12-04); the paint is the body's paint extension. The core binds them only when the game
+        // code matches build 1794606036. Not tried in game yet: experimental through their confidence.
+        Action(C::Vehicle, "veh.trackerlist", "Log this car's items (look for the tracker)", {"VI_VEHICLE_ITEMS_LOG", "VI_VEHICLE_TRACKER_COUNT"},
+               [this](Ctx& c, Feature&) {
+                   if (!c.inVehicle) {
+                       Notify("Get in the car first.");
+                       return;
+                   }
+                   const std::int32_t items = VehicleCount("VI_VEHICLE_ITEMS_LOG", c.veh);
+                   const std::int32_t trackers = VehicleCount("VI_VEHICLE_TRACKER_COUNT", c.veh);
+                   if (items < 0) Notify(std::string("Car items: ") + VehicleItemsError(items) + ".");
+                   else Notify(std::to_string(items) + " items listed in shvi.log, " + std::to_string(trackers < 0 ? 0 : trackers) + " tracker(s).");
+               });
+        Action(C::Vehicle, "veh.removetracker", "Remove tracker", {"VI_VEHICLE_TRACKER_COUNT", "VI_VEHICLE_REMOVE_TRACKERS"},
+               [this](Ctx& c, Feature&) { RemoveTracker(c); });
+        ChoiceList(C::Vehicle, "veh.paintprimary", "Primary colour", {"VI_VEHICLE_SET_PAINT"}, PaintOptions(), [](Ctx&, Feature&) {});
+        ChoiceList(C::Vehicle, "veh.paintsecondary", "Secondary colour", {"VI_VEHICLE_SET_PAINT"}, PaintOptions(), [](Ctx&, Feature&) {});
+        Action(C::Vehicle, "veh.paint", "Apply paint", {"VI_VEHICLE_GET_PAINT", "VI_VEHICLE_SET_PAINT"},
+               [this](Ctx& c, Feature&) { ApplyPaint(c); });
         auto& registration = Action(C::Vehicle, "veh.jasonpersonal", "Replace Jason's personal vehicle",
                {"GET_VEHICLE_PED_IS_USING", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX",
                 "DECOR_GET_INT", "DOES_ENTITY_EXIST",
@@ -3186,6 +3540,11 @@ private:
     std::uint32_t lastTick_ = 0;
     float noclipInput_ = 0.0f;
     bool haveCore_ = false;
+    std::uint32_t frame_ = 0, shotFrame_ = 0;  // Tick count; the frame shot_ was read in
+    Ref shot_{};
+    int oneShotHits_ = 0, explosiveHits_ = 0;
+    Ref trackerConfirm_{};  // the car whose tracker removal waits for a second press
+    std::uint32_t trackerConfirmAt_ = 0;
 };
 
 }  // namespace trainer

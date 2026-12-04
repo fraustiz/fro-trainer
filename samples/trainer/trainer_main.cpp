@@ -319,7 +319,7 @@ void ScriptMain(void*) {
         }
 
         t.SetNoclipInput(static_cast<float>(g_forward.load() - g_back.load()));
-        t.Tick();
+        t.Tick(menu->IsOpen());
 
         if (!autorun.empty() && trainer::Valid(t.Context().ped)) {
             if (!worldSince) {

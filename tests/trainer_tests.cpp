@@ -29,12 +29,15 @@ std::set<std::uint64_t> g_bound;
 std::map<std::uint64_t, std::vector<std::uint64_t>> g_results;
 std::vector<std::string> g_log;
 std::vector<shvi_entity_ref> g_vehicles, g_peds;
+// Run when that native is called, with its cells, before its result is read: a fake game that answers from state.
+std::map<std::uint64_t, std::function<void(const std::vector<std::uint64_t>&)>> g_hooks;
 
 std::uint64_t H(const char* n) { return shvi::sdk::EngineHash(n); }
 void Init(std::uint64_t h) { g_hash = h; g_args.clear(); }
 void Push(std::uint64_t v) { g_args.push_back(v); }
 std::uint64_t* CallFn() {
     g_calls.push_back({g_hash, g_args});
+    if (auto h = g_hooks.find(g_hash); h != g_hooks.end()) h->second(g_args);
     std::memset(g_ret, 0, sizeof(g_ret));
     if (auto it = g_results.find(g_hash); it != g_results.end())
         for (std::size_t i = 0; i < it->second.size() && i < 4; ++i) g_ret[i] = it->second[i];
@@ -79,8 +82,15 @@ int Count(const char* name) {
     return n;
 }
 
+bool Logged(const std::string& line) {
+    for (const auto& l : g_log)
+        if (l == line) return true;
+    return false;
+}
+
 void Reset(bool bindAll) {
     g_calls.clear();
+    g_hooks.clear();
     g_results.clear();
     g_bound.clear();
     g_log.clear();
@@ -1110,6 +1120,368 @@ void TestStatusLine() {
     CHECK(fx.t.Status().find("X 1.5") != std::string::npos && fx.t.Status().find("36 km/h") != std::string::npos);
 }
 
+std::uint64_t Neg(std::int64_t v) { return static_cast<std::uint64_t>(v); }
+std::vector<std::uint64_t> Cells(const shvi_entity_ref& r) { return {r.lo, r.hi}; }
+
+// The car's tracker through the core's VI_VEHICLE_* functions: two presses in the same car, the count read back, and
+// every error said in words.
+void TestRemoveTracker() {
+    Fixture fx;
+    trainer::Feature* f = fx.t.Find("veh.removetracker");
+    CHECK(f && f->available && f->experimental && fx.t.Usable(*f) && !f->checked);  // not tried in game
+    CHECK(fx.t.Hint(*f).rfind("Experimental, not tried in game. ", 0) == 0 &&
+          fx.t.Hint(*f).find("Back up your save") != std::string::npos);  // the risk note shows while experimental
+    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t, std::uint64_t*,
+                                               std::uint32_t) { return SHVI_OK; });
+    fx.t.Refresh();  // the older risk note is unchanged
+    CHECK(fx.t.Hint(*fx.t.Find("veh.jasonpersonal")) == "Replacing Jason's vehicle can remove his previous car from the garage.");
+    CHECK(fx.t.Activate("veh.removetracker"));  // on foot: nothing is asked of the core
+    CHECK(Count("VI_VEHICLE_TRACKER_COUNT") == 0 && fx.t.Status() == "Get in the car first.");
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    g_results[H("VI_VEHICLE_TRACKER_COUNT")] = {1};
+    g_results[H("VI_VEHICLE_REMOVE_TRACKERS")] = {1};
+    g_hooks[H("VI_VEHICLE_REMOVE_TRACKERS")] = [](const std::vector<std::uint64_t>&) { g_results[H("VI_VEHICLE_TRACKER_COUNT")] = {0}; };
+    fx.t.Activate("veh.removetracker");  // first press: counts, asks again
+    CHECK(Count("VI_VEHICLE_REMOVE_TRACKERS") == 0 && Last("VI_VEHICLE_TRACKER_COUNT")->args == Cells(kVeh));
+    CHECK(fx.t.Status().rfind("1 tracker(s) on this car. Select Remove tracker again within 5 s", 0) == 0);
+    fx.Frame(6000);
+    fx.t.Activate("veh.removetracker");  // too late: asks again
+    CHECK(Count("VI_VEHICLE_REMOVE_TRACKERS") == 0 && fx.t.Status().find("again within 5 s") != std::string::npos);
+    fx.Frame(1000);
+    fx.t.Activate("veh.removetracker");  // second press within 5 s: removes, then reads the count again
+    CHECK(Count("VI_VEHICLE_REMOVE_TRACKERS") == 1 && Last("VI_VEHICLE_REMOVE_TRACKERS")->args == Cells(kVeh));
+    CHECK(Logged("trainer: tracker: 1 before, removal returned 1, 0 after (read back)"));
+    CHECK(fx.t.Status().rfind("Tracker removed (read back: none left).", 0) == 0);
+    fx.t.Activate("veh.removetracker");
+    CHECK(fx.t.Status() == "No tracker on this car." && Count("VI_VEHICLE_REMOVE_TRACKERS") == 1);
+    // the second press must be in the same car
+    g_results[H("VI_VEHICLE_TRACKER_COUNT")] = {2};
+    fx.t.Activate("veh.removetracker");
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi + 1};
+    fx.Frame();
+    fx.t.Activate("veh.removetracker");
+    CHECK(Count("VI_VEHICLE_REMOVE_TRACKERS") == 1 && fx.t.Status().rfind("2 tracker(s) on this car.", 0) == 0);
+    // what the core answers is said, not hidden
+    g_hooks.clear();
+    g_results[H("VI_VEHICLE_TRACKER_COUNT")] = {Neg(-2)};
+    fx.t.Activate("veh.removetracker");
+    CHECK(fx.t.Status() == "Tracker: this is not a vehicle the game knows.");
+    g_results[H("VI_VEHICLE_TRACKER_COUNT")] = {1};
+    g_results[H("VI_VEHICLE_REMOVE_TRACKERS")] = {Neg(-6)};
+    fx.t.Activate("veh.removetracker");
+    fx.t.Activate("veh.removetracker");
+    CHECK(fx.t.Status() == "Tracker not removed: the game kept the tracker." && Count("VI_VEHICLE_REMOVE_TRACKERS") == 2);
+    CHECK(Logged("trainer: tracker: 1 before, removal returned -6, 1 after (read back)"));
+    g_results[H("VI_VEHICLE_REMOVE_TRACKERS")] = {Neg(-9)};
+    fx.t.Activate("veh.removetracker");
+    fx.t.Activate("veh.removetracker");
+    CHECK(fx.t.Status() == "Tracker not removed: an item that is not a known tracker fills the tracker slot; nothing was removed.");
+    // a host without the core's function: greyed out, nothing called
+    g_bound.erase(H("VI_VEHICLE_REMOVE_TRACKERS"));
+    fx.t.Refresh();
+    CHECK(!f->available && f->missing == "VI_VEHICLE_REMOVE_TRACKERS" && !fx.t.Activate(*f));
+}
+
+void TestTrackerList() {
+    Fixture fx;
+    g_results[H("VI_VEHICLE_ITEMS_LOG")] = {158};
+    g_results[H("VI_VEHICLE_TRACKER_COUNT")] = {1};
+    fx.t.Activate("veh.trackerlist");
+    CHECK(Count("VI_VEHICLE_ITEMS_LOG") == 0 && fx.t.Status() == "Get in the car first.");
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    fx.t.Activate("veh.trackerlist");
+    CHECK(Last("VI_VEHICLE_ITEMS_LOG")->args == Cells(kVeh) && Count("VI_VEHICLE_REMOVE_TRACKERS") == 0);  // read only
+    CHECK(fx.t.Status() == "158 items listed in shvi.log, 1 tracker(s).");
+    g_results[H("VI_VEHICLE_ITEMS_LOG")] = {Neg(-1)};
+    fx.t.Activate("veh.trackerlist");
+    CHECK(fx.t.Status() == "Car items: not available in this game build.");
+}
+
+void TestPaint() {
+    Fixture fx;
+    trainer::Feature* apply = fx.t.Find("veh.paint");
+    trainer::Feature* primary = fx.t.Find("veh.paintprimary");
+    trainer::Feature* secondary = fx.t.Find("veh.paintsecondary");
+    CHECK(apply->experimental && !apply->checked && fx.t.Hint(*apply).find("Back up your save") != std::string::npos);
+    CHECK(primary->options.size() == 13 && primary->options[0] == "Unchanged" && secondary->options == primary->options);
+    auto pick = [](trainer::Feature* f, const char* name) {
+        for (std::size_t i = 0; i < f->options.size(); ++i)
+            if (f->options[i] == name) f->i = static_cast<int>(i);
+    };
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    fx.t.Activate(*apply);
+    CHECK(Count("VI_VEHICLE_SET_PAINT") == 0 && fx.t.Status() == "Pick a primary or a secondary colour first.");
+    // the fake car keeps what is written
+    std::uint64_t colours[2] = {0x1F1E1D, 0x2A241D};
+    g_hooks[H("VI_VEHICLE_GET_PAINT")] = [&](const std::vector<std::uint64_t>& a) { g_results[H("VI_VEHICLE_GET_PAINT")] = {colours[a[2]]}; };
+    g_hooks[H("VI_VEHICLE_SET_PAINT")] = [&](const std::vector<std::uint64_t>& a) { colours[a[2]] = a[3]; };
+    g_results[H("VI_VEHICLE_SET_PAINT")] = {1};
+    pick(primary, "Red");
+    fx.t.Activate(*apply);
+    CHECK(Count("VI_VEHICLE_SET_PAINT") == 1 && Last("VI_VEHICLE_SET_PAINT")->args == (std::vector<std::uint64_t>{kVeh.lo, kVeh.hi, 0, 0xB01010}));
+    CHECK(Count("VI_VEHICLE_GET_PAINT") == 2 && colours[1] == 0x2A241D);  // before and after; the secondary untouched
+    CHECK(Logged("trainer: paint primary Red 0xB01010: before 0x1F1E1D, set returned 1, read back 0xB01010"));
+    CHECK(fx.t.Status().rfind("Paint written (read back).", 0) == 0);
+    pick(primary, "Unchanged");
+    pick(secondary, "White");
+    fx.t.Activate(*apply);
+    CHECK(Count("VI_VEHICLE_SET_PAINT") == 2 && Last("VI_VEHICLE_SET_PAINT")->args == (std::vector<std::uint64_t>{kVeh.lo, kVeh.hi, 1, 0xF2F2F2}));
+    CHECK(colours[0] == 0xB01010 && colours[1] == 0xF2F2F2);
+    // a refusal, or a read-back that differs, is said
+    g_hooks.erase(H("VI_VEHICLE_SET_PAINT"));
+    g_results[H("VI_VEHICLE_SET_PAINT")] = {Neg(-3)};
+    pick(secondary, "Blue");
+    fx.t.Activate(*apply);
+    CHECK(fx.t.Status() == "Paint not applied: the game keeps no items or paint for this vehicle.");
+    g_results[H("VI_VEHICLE_SET_PAINT")] = {1};
+    fx.t.Activate(*apply);
+    CHECK(fx.t.Status() == "Paint not applied: unexpected answer." && colours[1] == 0xF2F2F2);
+    // on foot: nothing
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {};
+    fx.Frame();
+    const int sets = Count("VI_VEHICLE_SET_PAINT");
+    fx.t.Activate(*apply);
+    CHECK(Count("VI_VEHICLE_SET_PAINT") == sets && fx.t.Status() == "Get in the car first.");
+}
+
+// Explosive bullets and one-shot kills: only while the player shoots, on what the game says they aim at.
+void TestShooting() {
+    Fixture fx;
+    trainer::Feature* one = fx.t.Find("weapon.oneshot");
+    trainer::Feature* boom = fx.t.Find("weapon.explosive");
+    CHECK(one->experimental && boom->experimental && !one->checked && !boom->checked);
+    g_results[H("GET_PLAYER_INDEX")] = {7};
+    CHECK(fx.t.Set("weapon.oneshot", true) && fx.t.Set("weapon.explosive", true));
+    fx.Frame();  // not shooting: the aim is not asked
+    CHECK(Count("IS_PED_SHOOTING") == 1 && Count("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") == 0);
+    shvi_entity_ref aimed{0x5555, 0x6666};
+    g_results[H("IS_PED_SHOOTING")] = {1};
+    g_results[H("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT")] = {1};
+    g_hooks[H("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT")] = [&](const std::vector<std::uint64_t>& a) {
+        std::memcpy(reinterpret_cast<void*>(a[1]), &aimed, sizeof(aimed));  // the game writes the reference
+    };
+    g_results[H("IS_ENTITY_A_PED")] = {1};
+    g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.0f, 2.0f), F(3.0f)};
+    fx.Frame();
+    CHECK(Count("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") == 1 && Last("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT")->args[0] == 7);  // once for both
+    CHECK(Last("SET_ENTITY_HEALTH")->args == (std::vector<std::uint64_t>{0x5555, 0x6666, 0, kPed.lo, kPed.hi, 0, 0}));
+    bool coordsOfTarget = false;  // the status line reads the player's coordinates too
+    for (const auto& c : g_calls)
+        coordsOfTarget = coordsOfTarget || (c.hash == H("GET_ENTITY_COORDS") && c.args == std::vector<std::uint64_t>{0x5555, 0x6666, 0});
+    CHECK(coordsOfTarget);
+    CHECK(Last("ADD_EXPLOSION")->args == (std::vector<std::uint64_t>{PackXY(1.0f, 2.0f), F(3.0f), 2, F(1.0f), 1, 0, F(0.5f)}));
+    CHECK(Logged("trainer: one-shot kill: target 5555:6666") && Logged("trainer: explosive bullet: target 5555:6666"));
+    g_results[H("IS_ENTITY_A_PED")] = {0};  // a car: no kill, still an explosion
+    fx.Frame();
+    CHECK(Count("SET_ENTITY_HEALTH") == 1 && Count("ADD_EXPLOSION") == 2);
+    aimed = kPed;  // never the player
+    fx.Frame();
+    CHECK(Count("SET_ENTITY_HEALTH") == 1 && Count("ADD_EXPLOSION") == 2);
+    aimed = shvi_entity_ref{0, 0};  // nothing aimed at
+    fx.Frame();
+    CHECK(Count("ADD_EXPLOSION") == 2);
+    CHECK(fx.t.Set("weapon.oneshot", false) && fx.t.Set("weapon.explosive", false));
+    CHECK(Logged("trainer: one-shot kills off after 1 hit(s)") && Logged("trainer: explosive bullets off after 2 hit(s)"));
+    const int asked = Count("IS_PED_SHOOTING");
+    fx.Frame();
+    CHECK(Count("IS_PED_SHOOTING") == asked);
+}
+
+void TestEnginePower() {
+    Fixture fx;
+    trainer::Feature* p = fx.t.Find("veh.power");
+    CHECK(p->kind == trainer::Kind::Choice && p->options.size() == 6 && p->options[0] == "x1 (normal)" && p->options[5] == "x50");
+    CHECK(p->experimental);
+    p->i = 3;
+    CHECK(fx.t.Activate(*p));
+    fx.Frame();
+    CHECK(Count("SET_VEHICLE_CHEAT_POWER_INCREASE") == 0);  // on foot
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    fx.Frame();
+    CHECK(Count("SET_VEHICLE_CHEAT_POWER_INCREASE") == 2);  // every frame
+    CHECK(Last("SET_VEHICLE_CHEAT_POWER_INCREASE")->args == (std::vector<std::uint64_t>{kVeh.lo, kVeh.hi, F(10.0f)}));
+    p->i = 0;
+    fx.t.Activate(*p);  // back to x1: once, then not held
+    CHECK(Count("SET_VEHICLE_CHEAT_POWER_INCREASE") == 3 && Last("SET_VEHICLE_CHEAT_POWER_INCREASE")->args[2] == F(1.0f));
+    fx.Frame();
+    CHECK(Count("SET_VEHICLE_CHEAT_POWER_INCREASE") == 3);
+    CHECK(Logged("trainer: engine power x10, held every frame while you drive") && Logged("trainer: engine power x1"));
+}
+
+void TestRestrictedWeaponControls() {
+    using trainer::HashName32;
+    CHECK(HashName32("INPUT_OPEN_WHEEL_MENU") == 0xAC4BD4F1u && HashName32("INPUT_QUICK_EQUIP_ITEM") == 0x6070D032u);
+    CHECK(HashName32("INPUT_AIM") == 0xF84FA74Fu && HashName32("INPUT_ATTACK") == 0x07CE1E61u);
+    Fixture fx;
+    trainer::Feature* f = fx.t.Find("weapon.allowinputs");
+    CHECK(f->guess && f->experimental && fx.t.Usable(*f));
+    CHECK(fx.t.Set("weapon.allowinputs", true));
+    const int start = Count("ENABLE_CONTROL_ACTION");
+    fx.Frame();
+    CHECK(Count("ENABLE_CONTROL_ACTION") == start + 4);
+    std::vector<const Call*> enables;
+    for (const auto& c : g_calls)
+        if (c.hash == H("ENABLE_CONTROL_ACTION")) enables.push_back(&c);
+    std::set<std::uint64_t> actions;
+    for (std::size_t i = enables.size() - 4; i < enables.size(); ++i) {
+        CHECK(enables[i]->args.size() == 3 && enables[i]->args[0] == 0 && enables[i]->args[2] == 0);  // group 0, related ones left
+        actions.insert(enables[i]->args[1]);
+    }
+    CHECK((actions == std::set<std::uint64_t>{0xAC4BD4F1u, 0x6070D032u, 0xF84FA74Fu, 0x07CE1E61u}));
+    fx.now += 16;
+    fx.t.Tick(true);  // the menu is open: it disables these itself
+    CHECK(Count("ENABLE_CONTROL_ACTION") == start + 4 && fx.t.Context().menuOpen);
+    fx.Frame();
+    CHECK(Count("ENABLE_CONTROL_ACTION") == start + 8 && !fx.t.Context().menuOpen);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};  // in a vehicle: left alone
+    fx.Frame();
+    CHECK(Count("ENABLE_CONTROL_ACTION") == start + 8);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {};
+    CHECK(fx.t.Set("weapon.allowinputs", false));
+    fx.Frame();
+    CHECK(Count("ENABLE_CONTROL_ACTION") == start + 8);
+    g_bound.erase(H("ENABLE_CONTROL_ACTION"));
+    fx.t.Refresh();
+    CHECK(!f->available);
+}
+
+// Loadout search against a fake ped whose weapons each collection replaces (only the collections it knows).
+void TestLoadoutSearch() {
+    using trainer::kWeaponCollections;
+    const std::uint32_t unarmed = 0x5595784Fu, klose = 0x5875B5DCu, bullhead = 0x9C7767FEu, searchlight = 0x9F8BDBF9u, vf5 = 0x9B877501u,
+                        duke = 0x298D4E30u, flashlight = 0xEBA4BBDEu, detector = 0xD17E2826u, putter = 0x74FBF8D2u;
+    std::set<std::uint64_t> held;
+    std::map<std::uint64_t, std::set<std::uint64_t>> gives;
+    auto install = [&] {
+        g_hooks[H("_GIVE_WEAPON_COLLECTION_TO_PED")] = [&](const std::vector<std::uint64_t>& a) {
+            if (auto it = gives.find(a[2]); it != gives.end()) held = it->second;
+        };
+        g_hooks[H("HAS_PED_GOT_WEAPON")] = [&](const std::vector<std::uint64_t>& a) {
+            g_results[H("HAS_PED_GOT_WEAPON")] = {held.count(a[2]) ? 1u : 0u};
+        };
+    };
+    auto run = [](Fixture& fx) {
+        for (int i = 0; i < 40; ++i) fx.Frame(5000);
+    };
+    const std::uint64_t col1 = kWeaponCollections[1].hash, col2 = kWeaponCollections[2].hash, col3 = kWeaponCollections[3].hash,
+                        col4 = kWeaponCollections[4].hash, col5 = kWeaponCollections[5].hash;
+    // The largest loadout. The player starts with 6 listed weapons and collection 1 changes nothing: without a gain it
+    // does not count. 4 gives 3 with 2 new ones; 5 also leaves 3 (a tie: the first one is kept) and is the last change.
+    {
+        Fixture fx;
+        install();
+        held = {unarmed, klose, bullhead, searchlight, vf5, duke, flashlight};
+        gives = {{col2, {unarmed, klose, detector}}, {col3, {unarmed, klose, detector}}, {col4, {klose, bullhead, searchlight}},
+                 {col5, {duke, flashlight, putter}}};
+        trainer::Feature* best = fx.t.Find("weapon.bestcollection");
+        CHECK(best->experimental && !best->checked);
+        fx.t.Activate(*best);
+        CHECK(fx.t.Status() == "Trying every loadout: this replaces your weapons.");
+        fx.t.Activate(*best);
+        CHECK(fx.t.Status().rfind("A loadout search is already running", 0) == 0);
+        run(fx);
+        int applied = 0;
+        for (const auto& c : g_calls)
+            if (c.hash == H("_GIVE_WEAPON_COLLECTION_TO_PED")) {
+                ++applied;
+                CHECK(c.args.size() == 4 && c.args[3] == 0x066532DDu && c.args[2] != 0x066532DDu);  // the type, never applied
+            }
+        CHECK(applied == static_cast<int>(std::size(kWeaponCollections)));  // each of the 30 once, then the best again
+        CHECK(Last("_GIVE_WEAPON_COLLECTION_TO_PED")->args[2] == col4);
+        CHECK(Logged("trainer: loadout 1 Default Loadout (0xAFEF2A99): 6 listed weapons, 0 gained, 0 lost"));
+        CHECK(Logged("trainer: loadout 4 Fists or Knife (0x9D5558E1): 3 listed weapons, 2 gained, 1 lost"));
+        CHECK(Logged("trainer: loadout 5 Mission Pistol (Unequipped) (0x34C4B39F): 3 listed weapons, 3 gained, 3 lost"));
+        CHECK(Logged("trainer: Largest loadout with a new weapon: Fists or Knife (3 listed weapons), applied again."));
+        const int calls = Count("_GIVE_WEAPON_COLLECTION_TO_PED");
+        run(fx);
+        CHECK(Count("_GIVE_WEAPON_COLLECTION_TO_PED") == calls);  // over
+    }
+    // One weapon: the search stops at the first loadout that gives it.
+    {
+        Fixture fx;
+        install();
+        held = {unarmed, klose};
+        gives = {{col1, {unarmed}}, {col3, {unarmed, bullhead}}};
+        trainer::Feature* equip = fx.t.Find("weapon.equip");
+        equip->i = 1;  // Klose K17: already there
+        fx.t.Activate("weapon.findcollection");
+        CHECK(fx.t.Status() == "You already have Klose K17: no search needed." && Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 0);
+        equip->i = 0;  // Unarmed: nothing to look for
+        fx.t.Activate("weapon.findcollection");
+        CHECK(fx.t.Status() == "You already have Unarmed: no search needed.");
+        equip->i = 2;
+        fx.t.Activate("weapon.findcollection");
+        CHECK(fx.t.Status() == "Looking for a loadout with Arras Bullhead: this replaces your weapons.");
+        run(fx);
+        CHECK(Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 3 && Last("_GIVE_WEAPON_COLLECTION_TO_PED")->args[2] == col3);
+        CHECK(Logged("trainer: Arras Bullhead found in the loadout Police Officer."));
+        // not in any loadout: the largest one with a gain is applied at the end
+        held = {unarmed};
+        gives = {{col2, {klose}}, {col5, {unarmed, duke}}};
+        fx.t.Activate("weapon.findcollection");
+        run(fx);
+        CHECK(Last("_GIVE_WEAPON_COLLECTION_TO_PED")->args[2] == col2);
+        CHECK(Logged("trainer: Arras Bullhead not found. Largest loadout with a new weapon: Mission Pistol (1 listed weapons), applied again."));
+        CHECK(Logged("trainer: loadout search: no loadout gave Arras Bullhead"));
+    }
+    // Stopped from the menu, by a loadout picked by hand, or when the player changes.
+    {
+        Fixture fx;
+        install();
+        held = {unarmed};
+        gives.clear();
+        fx.t.Activate("weapon.cancelcollection");
+        CHECK(fx.t.Status() == "No loadout search is running.");
+        fx.t.Activate("weapon.bestcollection");
+        fx.Frame(5000);
+        fx.Frame(5000);
+        CHECK(Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 2);
+        fx.t.Activate("weapon.cancelcollection");
+        CHECK(fx.t.Status() == "Loadout search stopped: the loadout applied last is kept.");
+        run(fx);
+        CHECK(Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 2);
+        fx.t.Activate("weapon.bestcollection");
+        fx.Frame(5000);
+        fx.t.Find("weapon.collection")->i = 2;
+        fx.t.Activate("weapon.collection");
+        CHECK(Logged("trainer: Loadout search stopped: a loadout was picked by hand."));
+        CHECK(Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 4 && Last("_GIVE_WEAPON_COLLECTION_TO_PED")->args[2] == col2);
+        run(fx);
+        CHECK(Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 4);
+        fx.t.Activate("weapon.bestcollection");
+        fx.Frame(5000);
+        g_results[H("PLAYER_PED_ID")] = {kPed.lo + 1, kPed.hi};  // another character
+        fx.Frame(5000);
+        CHECK(fx.t.Status() == "Loadout search stopped: the player or the game's natives changed." && Count("_GIVE_WEAPON_COLLECTION_TO_PED") == 5);
+    }
+}
+
+void TestReadableLabels() {
+    Fixture fx;
+    const trainer::Feature* equip = fx.t.Find("weapon.equip");
+    const trainer::Feature* col = fx.t.Find("weapon.collection");
+    CHECK(equip->options.size() == std::size(trainer::kWeapons) && col->options.size() == std::size(trainer::kWeaponCollections));
+    CHECK(equip->options[0] == "Unarmed" && equip->options[1] == "Klose K17" && equip->options.back() == "Goodwin LMG 6");
+    CHECK(col->options[0] == "Loadout (type)" && col->options[1] == "Default Loadout");
+    for (std::size_t i = 0; i < std::size(trainer::kWeapons); ++i)  // unresolved hashes keep their hex
+        if (trainer::kWeapons[i].hash == 0x6AF53031u) CHECK(equip->options[i] == "0x6AF53031");
+    // every label names an entry of its table
+    for (const auto& l : trainer::kWeaponLabels) {
+        bool found = false;
+        for (const auto& w : trainer::kWeapons) found = found || w.hash == l.hash;
+        CHECK(found);
+    }
+    for (const auto& l : trainer::kCollectionLabels) {
+        bool found = false;
+        for (const auto& c : trainer::kWeaponCollections) found = found || c.hash == l.hash;
+        CHECK(found);
+    }
+}
+
 }  // namespace
 
 // FRO Trainer updates against a fake GitHub: check, install with SHA-256 checks, roll back on a failure.
@@ -1273,6 +1645,14 @@ int main() {
     TestAsyncFeaturesAreBlocked();
     TestSpawnThroughScriptWrappers();
     TestExperimentalVehicleUsesScriptAndPinOnly();
+    TestRemoveTracker();
+    TestTrackerList();
+    TestPaint();
+    TestShooting();
+    TestEnginePower();
+    TestRestrictedWeaponControls();
+    TestLoadoutSearch();
+    TestReadableLabels();
     std::printf("trainer tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

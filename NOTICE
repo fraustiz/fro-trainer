@@ -16,3 +16,36 @@ It does not cover, and does not relicense, work by others:
   code it patches.
 - Some game addresses, byte patterns and menu layout values were taken from
   Z-ROX (GPL-3.0-or-later); see the Credits section of README.md.
+- The trainer's explosive bullets, one-shot kills and engine power follow
+  ViceHook (https://github.com/0x000NULL/vicehook), under this notice:
+
+    MIT License
+
+    Copyright (c) 2026 Ethan Aldrich
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+- The trainer's loadout search rules, the "Allow restricted weapon controls"
+  toggle and the readable weapon and loadout names follow VIctoryTrainer by
+  Keel62155 (https://github.com/Keel62155/VIctoryTrainer, GPL-3.0-or-later),
+  written again here. The names were matched by its author from the SaveRift
+  GTA VI weapon catalog and NotHGM's GTA VI hash database.
+- The vehicle tracker and paint addresses (src/games/gta6/vi_vehicle_items.h)
+  were first published by ViceX (Draco7z), from what the worldsmith trainer
+  does. Only facts were taken (no code); they were checked against the game.

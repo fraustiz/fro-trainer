@@ -19,6 +19,7 @@
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
+#include "games/gta6/vi_vehicle_items.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/json.h"
@@ -1329,6 +1330,155 @@ TEST(vi_ecs_component_lookup_matches_engine_formula) {
     std::uint32_t zero = 0;
     std::memcpy(rec + ecs::world::kSlotsPerEntity, &zero, 4);
     CHECK(ecs::Component(R, id2, 44) == 0);   // unused world
+}
+
+// A vehicle, its item list and its paint laid out as build 1794606036 has them (read in game on 2026-12-04), with
+// fakes of the game functions vi_vehicle_items.h calls.
+namespace fake_vehicle {
+namespace vi = shvi::gta6::vehicle_items;
+struct alignas(16) Block { std::uint8_t b[0x600] = {}; };
+Block vehicle, list, body, paint, items[5], types[5];
+std::uintptr_t itemPtrs[5];
+std::uintptr_t typeVtable[2];  // stand-ins for image+0x63E2240 / +0x63E21F0
+int removes = 0, changes = 0, marks = 0;
+std::uintptr_t changedArgs[4];
+bool removeWorks = true;
+template <class T> void Put(Block& m, std::size_t o, T v) { std::memcpy(m.b + o, &v, sizeof(v)); }
+template <class T> T Get(const Block& m, std::size_t o) { T v; std::memcpy(&v, m.b + o, sizeof(v)); return v; }
+std::uintptr_t At(const Block& m) { return reinterpret_cast<std::uintptr_t>(m.b); }
+constexpr std::uint32_t kId = 0x00440045;  // index 0x45, world 2, generation 1 (the player's car in game)
+
+void* Resolve(const std::uint64_t* ref) { return ref[0] == 0x3333 ? vehicle.b : nullptr; }
+std::uintptr_t Container(std::uint32_t id) { return id == kId ? At(list) : 0; }
+void Remove(std::uintptr_t l, std::uint32_t slot) {  // the game's: drops the first item filling that slot
+    ++removes;
+    if (!removeWorks) return;
+    std::uint32_t n = Get<std::uint32_t>(list, vi::kListCount);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const auto type = *reinterpret_cast<const std::uintptr_t*>(itemPtrs[i] + vi::kItemType);
+        if (*reinterpret_cast<const std::uint32_t*>(type + vi::kTypeSlot) != slot) continue;
+        for (std::uint32_t k = i; k + 1 < n; ++k) itemPtrs[k] = itemPtrs[k + 1];
+        Put<std::uint32_t>(list, vi::kListCount, n - 1);
+        break;
+    }
+    (void)l;
+}
+void Changed(std::uintptr_t a, std::uintptr_t v, std::uint32_t flags, std::uintptr_t extra) {
+    ++changes;
+    changedArgs[0] = a, changedArgs[1] = v, changedArgs[2] = flags, changedArgs[3] = extra;
+}
+std::uintptr_t Paint(std::uintptr_t b) { return b == At(body) ? At(paint) : 0; }
+void Mark(std::uintptr_t ext) {
+    ++marks;
+    Put<std::uint8_t>(paint, vi::kExtFlags, static_cast<std::uint8_t>(Get<std::uint8_t>(paint, vi::kExtFlags) | 2));
+    (void)ext;
+}
+
+void Build() {
+    removes = changes = marks = 0;
+    removeWorks = true;
+    typeVtable[0] = 0x140000000ull + 0x063E2240, typeVtable[1] = 0x140000000ull + 0x063E21F0;
+    Put<std::uint8_t>(vehicle, vi::kObjFamily, 2);
+    Put<std::uint32_t>(vehicle, vi::kObjEntityId, kId);
+    Put<std::uintptr_t>(vehicle, vi::kObjBody, At(body));
+    Put<std::uintptr_t>(list, vi::kListVehicle, At(vehicle) | 3);  // low bits are tags
+    // a part, the advanced tracker, an item whose type object is not recognised, one whose type names another key, and
+    // a part of the second type class
+    const std::uint32_t keys[5] = {0xA2D24518u, 0xBCD8A25Fu, 0x12345678u, 0x0BADF00Du, 0x615DD057u};
+    const std::uint32_t slots[5] = {0xD418625Eu, 0x8C570222u, 0x8C570222u, 0x8C570222u, 0x814A6407u};
+    for (int i = 0; i < 5; ++i) {
+        items[i] = Block{};
+        types[i] = Block{};
+        Put<std::uintptr_t>(items[i], vi::kItemType, At(types[i]));
+        Put<std::uint32_t>(items[i], vi::kItemKey, keys[i]);
+        Put<std::uint32_t>(items[i], vi::kItemChildren, static_cast<std::uint32_t>(i));
+        Put<std::uintptr_t>(types[i], 0, typeVtable[i == 4 ? 1 : 0]);
+        Put<std::uint32_t>(types[i], vi::kTypeKey, i == 3 ? 0x11111111u : keys[i]);
+        Put<std::uint32_t>(types[i], vi::kTypeSlot, slots[i]);
+        itemPtrs[i] = At(items[i]);
+    }
+    Put<std::uintptr_t>(types[2], 0, 0x140000000ull + 0x01234560);  // another class
+    Put<std::uint32_t>(list, vi::kListCount, 5);
+    Put<std::uintptr_t>(list, vi::kListItems, reinterpret_cast<std::uintptr_t>(itemPtrs));
+    Put<std::uint32_t>(paint, vi::kExtId, 0x15);
+    const float primary[3] = {31 / 255.0f, 30 / 255.0f, 29 / 255.0f}, secondary[3] = {42 / 255.0f, 36 / 255.0f, 29 / 255.0f};
+    std::memcpy(paint.b + vi::kPaintPrimary, primary, 12);
+    std::memcpy(paint.b + vi::kPaintSecondary, secondary, 12);
+    vi::State& s = vi::g_state;
+    s = vi::State{};
+    s.resolve = &Resolve;
+    s.container = &Container;
+    s.remove = &Remove;
+    s.changed = &Changed;
+    s.paint = &Paint;
+    s.markChanged = &Mark;
+    s.typeVtables[0] = typeVtable[0];
+    s.typeVtables[1] = typeVtable[1];
+}
+}  // namespace fake_vehicle
+
+TEST(vehicle_items_find_and_remove_the_tracker_from_its_own_item) {
+    namespace fv = fake_vehicle;
+    namespace vi = shvi::gta6::vehicle_items;
+    fv::Build();
+    CHECK(vi::TrackerCount(0x3333, 0x4444) == 1);  // only the recognised item with the tracker slot
+    CHECK(vi::LogItems(0x3333, 0x4444) == 5 && fv::removes == 0);
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == 1);
+    CHECK(fv::removes == 1 && fv::Get<std::uint32_t>(fv::list, vi::kListCount) == 4 && fv::itemPtrs[1] == fv::At(fv::items[2]));
+    CHECK(fv::changes == 1 && fv::changedArgs[0] == fv::At(fv::list) + 0x10 && fv::changedArgs[1] == fv::At(fv::vehicle) &&
+          fv::changedArgs[2] == 0xB && fv::changedArgs[3] == fv::At(fv::list) + 0x60);
+    CHECK(vi::TrackerCount(0x3333, 0x4444) == 0);
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == 0 && fv::removes == 1 && fv::changes == 1);  // nothing to do, nothing told
+    // the game keeps it: said, and the game is not told of a change
+    fv::Build();
+    fv::removeWorks = false;
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == vi::kNotRemoved && fv::removes == 1 && fv::changes == 0);
+    // the game removes the first item naming the tracker slot: an unrecognised one there stops it
+    fv::Build();
+    std::swap(fv::itemPtrs[1], fv::itemPtrs[2]);
+    CHECK(vi::TrackerCount(0x3333, 0x4444) == 1);
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == vi::kUnrecognised && fv::removes == 0 && fv::changes == 0);
+    // not a vehicle, or not this vehicle's list
+    fv::Build();
+    CHECK(vi::TrackerCount(0, 0) == vi::kNoVehicle && vi::TrackerCount(0x9999, 0) == vi::kNoVehicle);
+    fv::Put<std::uint8_t>(fv::vehicle, vi::kObjFamily, 3);  // a ped
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == vi::kNoVehicle && fv::removes == 0);
+    fv::Build();
+    fv::Put<std::uint32_t>(fv::vehicle, vi::kObjEntityId, 0x00660045);  // world 3
+    CHECK(vi::TrackerCount(0x3333, 0x4444) == vi::kNoVehicle);
+    fv::Build();
+    fv::Put<std::uintptr_t>(fv::list, vi::kListVehicle, fv::At(fv::body));
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == vi::kNoItems && fv::removes == 0);
+    fv::Build();
+    fv::Put<std::uint32_t>(fv::list, vi::kListCount, 0x201);  // a broken list is not walked
+    CHECK(vi::TrackerCount(0x3333, 0x4444) == vi::kUnreadable && vi::RemoveTrackers(0x3333, 0x4444) == vi::kUnreadable);
+    CHECK(fv::removes == 0);
+    // nothing bound: nothing called
+    fv::Build();
+    vi::g_state.remove = nullptr;
+    CHECK(vi::RemoveTrackers(0x3333, 0x4444) == vi::kUnavailable && vi::TrackerCount(0x3333, 0x4444) == 1);
+    alignas(16) static std::uint8_t tiny[0x1000] = {};
+    CHECK(vi::Install(reinterpret_cast<std::uintptr_t>(tiny), sizeof(tiny), &fv::Resolve) == 0);  // not the game: nothing kept
+    CHECK(vi::TrackerCount(0x3333, 0x4444) == vi::kUnavailable && vi::GetPaint(0x3333, 0x4444, 0) == vi::kUnavailable);
+}
+
+TEST(vehicle_paint_reads_and_writes_byte_colours_and_marks_the_extension) {
+    namespace fv = fake_vehicle;
+    namespace vi = shvi::gta6::vehicle_items;
+    fv::Build();
+    CHECK(vi::GetPaint(0x3333, 0x4444, 0) == 0x1F1E1D && vi::GetPaint(0x3333, 0x4444, 1) == 0x2A241D);
+    CHECK(vi::SetPaint(0x3333, 0x4444, 0, 0xB01010) == 1 && fv::marks == 1);
+    CHECK(vi::GetPaint(0x3333, 0x4444, 0) == 0xB01010 && vi::GetPaint(0x3333, 0x4444, 1) == 0x2A241D);
+    const float r = fv::Get<float>(fv::paint, vi::kPaintPrimary);
+    CHECK(std::fabs(r - 176 / 255.0f) < 1e-6f);  // a byte / 255, as the game keeps it
+    CHECK(vi::SetPaint(0x3333, 0x4444, 2, 0) == vi::kBadArgument && vi::SetPaint(0x3333, 0x4444, 1, 0x1000000) == vi::kBadArgument);
+    CHECK(vi::GetPaint(0x3333, 0x4444, -1) == vi::kBadArgument && vi::SetPaint(0, 0, 0, 0) == vi::kNoVehicle);
+    fv::Put<std::uint32_t>(fv::paint, vi::kExtId, 0x16);  // not the paint extension
+    CHECK(vi::SetPaint(0x3333, 0x4444, 1, 0) == vi::kNoItems && fv::marks == 1);
+    float rgb[3] = {std::nanf(""), 2.0f, -1.0f};
+    CHECK(vi::PackRgb(rgb) == 0x00FF00);
+    vi::UnpackRgb(0x804020, rgb);
+    CHECK(vi::PackRgb(rgb) == 0x804020);
 }
 
 namespace {

@@ -46,6 +46,7 @@
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_cheat_vehicle.h"
+#include "games/gta6/vi_vehicle_items.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -1406,6 +1407,25 @@ void* SehResolve(EntityResolveFn fn, const std::uint64_t* ref) {
     }
 }
 
+// A vehicle's items and paint (vi_vehicle_items.h). The removal reads the title's TLS, so these run only from a
+// plugin tick, on the game's script thread.
+namespace vitems = gta6::vehicle_items;
+std::int32_t VehicleItemsLog(std::uint64_t lo, std::uint64_t hi) {
+    return t_tickThread ? vitems::LogItems(lo, hi) : vitems::kNotGameThread;
+}
+std::int32_t VehicleTrackerCount(std::uint64_t lo, std::uint64_t hi) {
+    return t_tickThread ? vitems::TrackerCount(lo, hi) : vitems::kNotGameThread;
+}
+std::int32_t VehicleRemoveTrackers(std::uint64_t lo, std::uint64_t hi) {
+    return t_tickThread ? vitems::RemoveTrackers(lo, hi) : vitems::kNotGameThread;
+}
+std::int64_t VehicleGetPaint(std::uint64_t lo, std::uint64_t hi, std::int32_t which) {
+    return t_tickThread ? vitems::GetPaint(lo, hi, which) : vitems::kNotGameThread;
+}
+std::int32_t VehicleSetPaint(std::uint64_t lo, std::uint64_t hi, std::int32_t which, std::uint32_t rgb) {
+    return t_tickThread ? vitems::SetPaint(lo, hi, which, rgb) : vitems::kNotGameThread;
+}
+
 // T2.4: the first live script instance running program `prog`, then the VM's
 // static formula on its thread. Read-only; no C++ objects with destructors here.
 std::uintptr_t SehStaticPtr(std::uintptr_t instances, std::uint32_t prog, std::uint32_t module, std::uint32_t field) {
@@ -1727,6 +1747,21 @@ private:
         if (build_ == 1794606036u && g_call.original) {
             engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JASON_VEHICLE_SERVICE"), &JasonVehicleService);
             engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
+        }
+        // Each part is bound only when the game code it calls has this build's bytes (vi_vehicle_items.h).
+        if (build_ == 1794606036u && g_call.original && entityResolve_) {
+            const int can = vitems::Install(exe.image.begin, exe.image.size, entityResolve_);
+            if (can & vitems::kCanRead) {
+                engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t)>(EngineHash("VI_VEHICLE_ITEMS_LOG"), &VehicleItemsLog);
+                engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t)>(EngineHash("VI_VEHICLE_TRACKER_COUNT"), &VehicleTrackerCount);
+            }
+            if (can & vitems::kCanRemove)
+                engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t)>(EngineHash("VI_VEHICLE_REMOVE_TRACKERS"), &VehicleRemoveTrackers);
+            if (can & vitems::kCanPaint) {
+                engine_.Bind<std::int64_t(std::uint64_t, std::uint64_t, std::int32_t)>(EngineHash("VI_VEHICLE_GET_PAINT"), &VehicleGetPaint);
+                engine_.Bind<std::int32_t(std::uint64_t, std::uint64_t, std::int32_t, std::uint32_t)>(EngineHash("VI_VEHICLE_SET_PAINT"),
+                                                                                                    &VehicleSetPaint);
+            }
         }
         SHVI_LOG("gta6: %s", rep.log.c_str());
         InstallNativeTrace(t, exe.image.begin, exe.image.size);
