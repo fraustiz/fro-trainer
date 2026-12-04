@@ -46,6 +46,7 @@
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_cheat_vehicle.h"
+#include "games/gta6/vi_combat_hooks.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -1506,6 +1507,7 @@ public:
     void RemoveTick() override {
         if (g_link.target) MH_DisableHook(g_link.target);
         if (g_call.target) MH_DisableHook(g_call.target);
+        gta6::combat::DisableCombatHooks();
         g_vi.tick = nullptr;
     }
     // Peds, vehicles and objects: the three pools named by the pool config (T1.8).
@@ -1739,6 +1741,18 @@ private:
             engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_NAME"), &gta6::VehicleCatalogName);
             engine_.Bind<const char*(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_MAKE"), &gta6::VehicleCatalogMake);
             engine_.Bind<std::int32_t(std::int32_t)>(EngineHash("VI_VEHICLE_CATALOG_TYPE"), &gta6::VehicleCatalogType);
+        }
+        // Ammo and damage hooks (KillianG's gta6-mod-sdk, see NOTICE): bound only when the code matches this build.
+        gta6::combat::InstallCombatHooks(exe.image.begin, exe.image.size, playerPed_);
+        if (gta6::combat::g_combat.ammoReady) {
+            engine_.Bind<int(bool)>(EngineHash("VI_SET_JAM_OTHER_GUNS"), &gta6::combat::SetJamOtherGuns);
+            engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JAM_OTHER_GUNS_COUNTS"), &gta6::combat::JamOtherGunsCounts);
+            engine_.Bind<int(bool)>(EngineHash("VI_SET_PLAYER_AMMO_LOCK"), &gta6::combat::SetPlayerAmmoLock);
+            engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_PLAYER_AMMO_LOCK_COUNTS"), &gta6::combat::PlayerAmmoLockCounts);
+        }
+        if (gta6::combat::g_combat.damageReady) {
+            engine_.Bind<int(bool)>(EngineHash("VI_SET_PLAYER_DAMAGE_BLOCK"), &gta6::combat::SetPlayerDamageBlock);
+            engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_PLAYER_DAMAGE_BLOCK_COUNTS"), &gta6::combat::PlayerDamageBlockCounts);
         }
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {

@@ -68,9 +68,16 @@ contradicts the layout.
   proofs, infinite stamina, move rate (set / hold), freeze, no gravity (two routes), no collision, launch
   upwards, unlimited breath, jump, activate / disable special ability, auto-walk, accuracy, sweat, put out fire, clean, stop
   action, suicide, change model.
+  God mode (drops damage to you) works on the game's ped damage event instead of a native (see below).
 - **Weapons:** infinite clip, refill, keep full, fill clip of best weapon, give weapon collection, give
   one weapon / every listed weapon (async item native), equip weapon, set ammo by type, drop weapon,
   remove all ammo, hide weapons, keep weapons when dead.
+  Unlimited ammo (clip and reserve of every weapon you hold) and jam everyone else's guns work on the
+  game's two ammo setters instead of natives. These three hooks live in shvi_core.dll and are taken from
+  KillianG's gta6-mod-sdk (MIT, see NOTICE). They are offered only when the game's code matches build
+  1794606036 and enabled the first time they are switched on. They are experimental (not checked in game
+  by this project) and show what they did as "acted/seen" on their row while on. Jam their guns empties
+  mission allies' guns too; a vehicle you are in can still be damaged.
 - **Vehicle** (the one the player uses): repair, wash, indestructible, auto repair, engine, boost, stop,
   set on wheels, lights, full beam, hazards, interior light, alarm, door locks, open / close / break off
   doors, handbrake, burnout, engine power, top speed limit, steering bias, never fall off, no gravity,
