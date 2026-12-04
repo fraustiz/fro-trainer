@@ -1014,10 +1014,11 @@ public:
     const Ctx& Context() const { return ctx_; }
     bool HasNotice() const { return !notice_.empty() && ctx_.nowMs - noticeTime_ < 5000; }
     const std::string& Status() const { return HasNotice() ? notice_ : status_; }
-    void Notify(const std::string& message) {
+    // log = false: the status line only (a Lua script's fro.notify logs each new text itself).
+    void Notify(const std::string& message, bool log = true) {
         notice_ = message;
         noticeTime_ = ctx_.nowMs;
-        Log("trainer: " + message);
+        if (log) Log("trainer: " + message);
     }
 
     // Which features can run in this build. Call once the host has bound its native table, and again

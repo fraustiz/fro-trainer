@@ -12,7 +12,10 @@ and the calls that were tried behaved as expected. Most features have still only
 | `samples/trainer/trainer.hpp` | The logic: 181 features in 9 categories, availability, per-frame holds, menu building. Header-only; game calls only through `shvi/natives_full.hpp` |
 | `samples/trainer/trainer_main.cpp` | The plugin (`trainer.asi`): input, the frame loop, the model list file, drawing through `shvi/vi_ui.hpp` |
 | `samples/trainer/trainer_data.inc` | Generated: hash literals the shipped scripts pass to natives (weather types, weapons, ammo types, weapon collections, controls), named where a wordlist name hashes to the literal |
+| `samples/trainer/fro_lua.hpp` | The Lua 5.4 script host: scripts from `shvi\scripts\` under **Scripts** in the menu ([`LUA.md`](LUA.md)) |
+| `samples/trainer/scripts/` | Example scripts (not installed) |
 | `tests/trainer_tests.cpp` | 17 tests against a fake host (ctest `trainer_logic`) |
+| `tests/lua_tests.cpp` | The Lua host against a fake host (ctest `trainer_lua`) |
 | `tests/trainer_summary.cpp` | Prints the feature counts below |
 
 Drawing goes through `ui::Backend`. The plugin uses `vi::EngineBackend`, which calls `UI_DRAW_RECT` /

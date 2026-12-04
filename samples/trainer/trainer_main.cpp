@@ -10,6 +10,9 @@
 // nativedb/db/<build>/native_table_full.json as <game>\shvi\natives\<build>.json to get the full set.
 #include "trainer.hpp"
 #include "fro_update.hpp"
+#if defined(FRO_LUA)
+#include "fro_lua.hpp"  // Lua scripts from shvi\scripts (docs/LUA.md); only the Windows trainer.asi links Lua
+#endif
 
 #include <shvi/platform.h>
 #include <shvi/vi_ui.hpp>
@@ -285,23 +288,38 @@ void ScriptMain(void*) {
     bool built = false, lastExperimental = t.settings.allowExperimental;
     int lastCars = t.CarsVersion();
     int lastUsable = -1, keyLog = 0;
+#if defined(FRO_LUA)
+    // The scripts load once the player is in the world; loading, reloading and a script that stops change Version().
+    fro::lua::Host scripts(t, shviDir);
+    int lastScripts = -1;
+#endif
 
     api()->log("trainer: started, F4 opens the menu");
     for (;;) {
         // The host binds its native table once the game is ready; look again every two seconds and
         // rebuild the menu when what is usable changed.
         std::uint32_t now = NowMs();
-        if (!built || now - lastRefresh > 2000 || lastExperimental != t.settings.allowExperimental) {
+#if defined(FRO_LUA)
+        const bool scriptsChanged = scripts.Version() != lastScripts;
+#else
+        const bool scriptsChanged = false;
+#endif
+        if (!built || now - lastRefresh > 2000 || lastExperimental != t.settings.allowExperimental || scriptsChanged) {
             lastRefresh = now;
             t.Refresh();
             int usable = 0;
             for (auto& f : t.Features()) usable += t.Usable(f) ? 1 : 0;
-            if (!built || usable != lastUsable || lastExperimental != t.settings.allowExperimental || lastCars != t.CarsVersion()) {
+            if (!built || usable != lastUsable || lastExperimental != t.settings.allowExperimental || lastCars != t.CarsVersion() ||
+                scriptsChanged) {
                 lastCars = t.CarsVersion();
                 bool wasOpen = built && menu->IsOpen();
                 std::vector<int> path = built ? menu->Path() : std::vector<int>{};
                 menu = std::make_unique<ui::Menu>("FRO TRAINER");
                 t.BuildMenu(*menu);
+#if defined(FRO_LUA)
+                scripts.BuildMenu(*menu);
+                lastScripts = scripts.Version();
+#endif
 #if defined(_WIN32)
                 if (!updateTargets.empty())
                     menu->Root()
@@ -320,6 +338,9 @@ void ScriptMain(void*) {
 
         t.SetNoclipInput(static_cast<float>(g_forward.load() - g_back.load()));
         t.Tick(menu->IsOpen());
+#if defined(FRO_LUA)
+        scripts.Tick(*menu);  // here, not in a menu callback: it may rebuild a script page
+#endif
 
         if (!autorun.empty() && trainer::Valid(t.Context().ped)) {
             if (!worldSince) {
