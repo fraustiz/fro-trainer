@@ -203,6 +203,10 @@ typedef struct shvi_api {
 #  define SHVI_PLUGIN_EXPORT __attribute__((visibility("default")))
 #endif
 typedef int  (*shvi_plugin_load_fn)(const shvi_api* api);
+/* Optional. Called before the host unloads the plugin: on Windows by a hot reload (docs/CONSOLE.md), at the end
+   of a tick on the game thread with natives allowed, after which the plugin's scripts are dropped (objects on
+   their stacks are not destroyed) and its module is freed. Stop your own threads and undo your own hooks here
+   or in DLL_PROCESS_DETACH. */
 typedef void (*shvi_plugin_unload_fn)(void);
 
 /* Helpers -------------------------------------------------------------- */

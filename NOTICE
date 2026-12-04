@@ -47,8 +47,12 @@ It does not cover, and does not relicense, work by others:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
-- The trainer's explosive bullets, one-shot kills and engine power follow
-  ViceHook (https://github.com/0x000NULL/vicehook), under this notice:
+- The trainer's explosive bullets, one-shot kills and engine power, and the
+  core's native console, native call tracer and plugin hot reload
+  (src/core/native_console.*, src/core/hot_reload.h,
+  src/games/gta6/vi_native_trace.h, docs/CONSOLE.md: their commands, argument
+  rules, result formatting, trace modes and reload order, written again here)
+  follow ViceHook (https://github.com/0x000NULL/vicehook), under this notice:
 
     MIT License
 

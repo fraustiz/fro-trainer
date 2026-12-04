@@ -36,12 +36,29 @@ public:
         std::erase_if(entries_, [owner](const Entry& e) { return e.owner == owner; });
     }
 
+    // RemoveOwner, then waits until no Run that may still call one of the owner's callbacks is in progress on
+    // another thread (before its module is unloaded). False if one is still running after timeoutMs.
+    bool RemoveOwnerAndWait(void* owner, std::uint32_t timeoutMs = 2000) {
+        RemoveOwner(owner);
+        const ULONGLONG until = GetTickCount64() + timeoutMs;
+        while (running_.load() != 0) {
+            if (GetTickCount64() >= until) return false;
+            Sleep(1);
+        }
+        return true;
+    }
+
     void Run(A... a) {
         std::vector<Entry> snapshot;
         {
             std::lock_guard lock(mu_);
             snapshot = entries_;
+            ++running_;  // with the snapshot, under the lock: RemoveOwnerAndWait sees every Run that holds the owner
         }
+        struct Done {
+            std::atomic<int>& n;
+            ~Done() { --n; }
+        } done{running_};
         std::vector<std::uint64_t> failed;
         for (const Entry& e : snapshot)
             if (!Guarded(e.fn, a..., e.user)) failed.push_back(e.id);
@@ -83,6 +100,7 @@ private:
     std::vector<Entry> entries_;
     std::uint64_t next_ = 1;
     std::atomic<std::size_t> faults_{0};
+    std::atomic<int> running_{0};  // Runs between their snapshot and their last callback
 };
 
 struct KeyEvent {

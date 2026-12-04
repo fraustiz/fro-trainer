@@ -54,6 +54,7 @@ add_library(shvi_core_lib STATIC
   src/core/probes.cpp
   src/core/denylist.cpp
   src/core/native_table.cpp
+  src/core/native_console.cpp
   src/core/trampoline.cpp
   src/core/overlay_drawlist.cpp)
 target_include_directories(shvi_core_lib PUBLIC src sdk/include)

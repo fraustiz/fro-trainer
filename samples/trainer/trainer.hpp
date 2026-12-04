@@ -1160,6 +1160,20 @@ public:
         f->on = on;
         return Activate(*f);
     }
+    // Before the plugin is unloaded (hot reload, docs/CONSOLE.md): every toggle that is on applies its off value
+    // once, so the game is not left in a state the next trainer does not know about. Returns how many ran.
+    int SwitchAllOff() {
+        int n = 0;
+        for (auto& f : features_) {
+            if (f.kind != Kind::Toggle || !f.on) continue;
+            f.on = false;
+            if (Usable(f) && Valid(ctx_.ped) && f.run) {
+                f.run(ctx_, f);
+                ++n;
+            }
+        }
+        return n;
+    }
 
     // Menu order: each category's features under section headings (kSections), in that order; features the
     // table does not name follow at the end under "More". The pair's section is set on a group's first feature.
@@ -1218,6 +1232,7 @@ public:
             {C::Misc, "First person", {"misc.firstperson", "misc.fpfov", "misc.fpheight"}},
             {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.clearfx", "misc.tcstrength", "misc.radionext"}},
             {C::Misc, "Logging", {"misc.logpos", "misc.logmodel", "misc.logcash", "misc.character", "misc.probe", "misc.counts"}},
+            {C::Misc, "Tools", {"misc.console"}},
         };
         std::vector<std::pair<const char*, Feature*>> out;
         std::vector<const Feature*> placed;
@@ -1270,6 +1285,7 @@ public:
         if (!f.available) return f.missing.empty() ? "Not available in this build" : "Needs " + f.missing;
         if (f.experimental && !settings.allowExperimental) return "Experimental: switched off for this run";
         if (const char* note = RiskNote(f)) return f.experimental ? std::string("Experimental, not tried in game. ") + note : note;
+        if (f.id == "misc.console") return "Type a native and its arguments, Enter runs it. The key left of 1 opens and closes it too.";
         const std::string risk = f.risk ? std::string(". ") + f.risk : std::string();
         if (f.experimental) return std::string("Experimental: ") + (f.guess ? "an argument is assumed" : "native names are unconfirmed") + risk;
         return f.risk ? f.risk : std::string();
@@ -1287,7 +1303,7 @@ public:
                                              "Clock, presets, game speed",
                                              "Weather type, rain and wind",
                                              "Traffic, pedestrians, nearby actions, gravity",
-                                             "Camera, screen effects, radio, logging"};
+                                             "Camera, screen effects, radio, logging, console"};
         Page* pages[static_cast<int>(Category::Count)] = {};
         for (int c = 0; c < static_cast<int>(Category::Count); ++c) pages[c] = &menu.AddPage(CategoryName(static_cast<Category>(c)));
         // Vehicles first: the game's own catalog, by kind then make, each list searchable by typing.
@@ -4362,6 +4378,10 @@ private:
             std::snprintf(b, sizeof(b), "trainer: %d peds, %d vehicles, %d objects", shvi::world_get_all(SHVI_ENTITY_PED, nullptr, 0),
                           shvi::world_get_all(SHVI_ENTITY_VEHICLE, nullptr, 0), shvi::world_get_all(SHVI_ENTITY_OBJECT, nullptr, 0));
             Log(b);
+        });
+        // The core's native console (docs/CONSOLE.md); the key left of 1 opens it too.
+        Action(C::Misc, "misc.console", "Console", {"VI_CONSOLE_OPEN"}, [](Ctx&, Feature&) {
+            if (!shvi::invoke<int>(shvi::sdk::EngineHash("VI_CONSOLE_OPEN"))) Log("trainer: the console cannot open right now");
         });
     }
 

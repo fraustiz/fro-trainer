@@ -2252,6 +2252,57 @@ void TestUpdater() {
 }
 
 
+// Misc > Tools > Console: opens the core's native console through its binding.
+void TestConsoleRow() {
+    Fixture fx;
+    const trainer::Feature* f = fx.t.Find("misc.console");
+    CHECK(f && f->cat == trainer::Category::Misc && f->kind == trainer::Kind::Action && f->label == "Console");
+    CHECK(f && f->available && !f->experimental && fx.t.Usable(*f));
+    std::string head;
+    bool listed = false;
+    for (const auto& e : fx.t.Ordered(trainer::Category::Misc)) {
+        if (e.first) head = e.first;
+        if (e.second->id == "misc.console") listed = head == "Tools";
+    }
+    CHECK(listed);
+    CHECK(fx.t.Hint(*f).find("key left of 1") != std::string::npos);
+    g_results[H("VI_CONSOLE_OPEN")] = {1};
+    CHECK(fx.t.Activate("misc.console") && Count("VI_CONSOLE_OPEN") == 1 && Last("VI_CONSOLE_OPEN")->args.empty());
+    g_results[H("VI_CONSOLE_OPEN")] = {0};  // the core says no (plugins paused): logged, nothing else
+    CHECK(fx.t.Activate("misc.console") && Count("VI_CONSOLE_OPEN") == 2 && Logged("trainer: the console cannot open right now"));
+    // In the menu: a Misc row that runs it.
+    shvi::ui::Menu menu("FRO TRAINER");
+    fx.t.BuildMenu(menu);
+    const shvi::ui::Page* misc = nullptr;
+    for (const auto& it : menu.Root().Items())
+        if (it.label == "Misc") misc = it.page;
+    bool row = false;
+    if (misc)
+        for (const auto& it : misc->Items()) row = row || it.label == "Console";
+    CHECK(misc && row);
+    // A core without the console (or without the binding): the row is greyed out and calls nothing.
+    g_bound.erase(H("VI_CONSOLE_OPEN"));
+    fx.t.Refresh();
+    f = fx.t.Find("misc.console");
+    CHECK(!f->available && f->missing == "VI_CONSOLE_OPEN" && fx.t.Hint(*f) == "Needs VI_CONSOLE_OPEN");
+    CHECK(!fx.t.Activate("misc.console") && Count("VI_CONSOLE_OPEN") == 2);
+}
+
+// Hot reload: before the core unloads the plugin, every toggle that is on applies its off value once.
+void TestSwitchAllOffBeforeUnload() {
+    Fixture fx;
+    g_results[H("VI_SET_JAM_OTHER_GUNS")] = {1};  // the core's hook switched on
+    CHECK(fx.t.Set("player.god", true) && fx.t.Set("weapon.jamothers", true));
+    CHECK(fx.t.Find("weapon.jamothers")->on);
+    const int invincible = Count("SET_ENTITY_INVINCIBLE"), jam = Count("VI_SET_JAM_OTHER_GUNS");
+    CHECK(fx.t.SwitchAllOff() == 2);
+    CHECK(!fx.t.Find("player.god")->on && !fx.t.Find("weapon.jamothers")->on);
+    CHECK(Count("SET_ENTITY_INVINCIBLE") == invincible + 1 && Last("SET_ENTITY_INVINCIBLE")->args[2] == 0);
+    CHECK(Count("VI_SET_JAM_OTHER_GUNS") == jam + 1 && Last("VI_SET_JAM_OTHER_GUNS")->args == std::vector<std::uint64_t>{0});
+    CHECK(fx.t.SwitchAllOff() == 0);  // nothing left on: nothing called
+    CHECK(Count("SET_ENTITY_INVINCIBLE") == invincible + 1);
+}
+
 int main() {
     TestUpdater();
     TestMetaTable();
@@ -2296,6 +2347,8 @@ int main() {
     TestLoadoutSearch();
     TestReadableLabels();
     TestCoreHookFeatures();
+    TestConsoleRow();
+    TestSwitchAllOffBeforeUnload();
     std::printf("trainer tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

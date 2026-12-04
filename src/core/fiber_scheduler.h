@@ -30,6 +30,10 @@ public:
     int Add(void* owner, ScriptFn fn, void* user, std::size_t stackSize = 0);
     // Thread-safe; the owner's fibers stop and are freed on the next Tick().
     void RemoveOwner(void* owner);
+    // Game thread, between ticks (no script running): the owner's scripts, started or pending, are dropped and
+    // their fibers deleted now, before its module is unloaded (hot reload). Objects on those fiber stacks are not
+    // destroyed. Returns how many scripts were dropped.
+    std::size_t PurgeOwner(void* owner);
     // Stop everything (online guard latch). Thread-safe.
     void KillAll();
 
