@@ -1072,6 +1072,7 @@ public:
             ctx_.inVehicle = Valid(ctx_.veh);
         }
         if (Valid(registrationVehicle_)) StepRegistration();
+        StepCoreHooks(now);
         if (!Valid(ctx_.ped)) return;
         for (auto& f : features_) {
             if (f.kind != Kind::Toggle || !f.on || !Usable(f)) continue;
@@ -1166,8 +1167,8 @@ public:
         struct Group { Category cat; const char* title; std::vector<const char*> ids; };
         using C = Category;
         static const std::vector<Group> kSections = {
-            {C::Player, "Health", {"player.god", "player.heal", "player.autoheal", "player.maxhealth", "player.regen", "player.vitals",
-                                   "player.keepvitals", "player.vitalindex", "player.vitalvalue", "player.nodamage", "player.proofs",
+            {C::Player, "Health", {"player.god", "player.damageblock", "player.heal", "player.autoheal", "player.maxhealth", "player.regen",
+                                   "player.vitals", "player.keepvitals", "player.vitalindex", "player.vitalvalue", "player.nodamage", "player.proofs",
                                    "player.onlyplayerdamage", "player.noragdoll", "player.suicide"}},
             {C::Player, "Wanted level", {"player.clearwanted", "player.neverwanted", "player.setwanted", "player.maxwanted",
                                          "player.wantedoff", "player.ignored", "player.policeignore"}},
@@ -1182,8 +1183,8 @@ public:
                                      "player.recordlevel", "player.recordapply", "player.relpoints", "player.relapply"}},
             {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.grantamount", "player.grantcash", "player.banklevel",
                                   "player.bankfill"}},
-            {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
-                                  "weapon.setammo", "weapon.removeammo"}},
+            {C::Weapons, "Ammo", {"weapon.infclip", "weapon.ammolock", "weapon.refill", "weapon.autorefill", "weapon.fillclip",
+                                  "weapon.ammotype", "weapon.setammo", "weapon.removeammo", "weapon.jamothers"}},
             {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.findcollection",
                                      "weapon.cancelcollection", "weapon.givecount", "weapon.give", "weapon.giveall", "weapon.drop",
                                      "weapon.hide", "weapon.keepdrop", "weapon.allowinputs"}},
@@ -1320,6 +1321,8 @@ public:
             }
             std::string tag = Tag(f);
             if (!tag.empty()) p.Tag(tag, TagColor(f));
+            if (const CoreHook* h = CoreHookFor(f))  // while on: what the hook did, "acted/seen"
+                p.TagFn([h, tag] { return h->badge.empty() ? tag : h->badge; });
             p.Hint(Hint(f)).Dim(!Usable(f));
         }
         set.Float("Menu size", &settings.menuSize, kMenuSizeMin, kMenuSizeMax, 0.1f, 1, [this] { SaveSettings(); })
@@ -2626,6 +2629,93 @@ private:
             FinishRegistration("Game refused the personal vehicle swap.");
     }
 
+    // ---------------------------------------------------------------- hooks in ScriptHook's core
+    // Three features run on detours that shvi_core.dll puts on the game's two ammo setters and on its ped damage
+    // event (addresses and logic from KillianG's gta6-mod-sdk, MIT, see NOTICE; src/games/gta6/vi_combat_hooks.h).
+    // The core counts what the detours do on the game's threads; the trainer reads the counts once a second for
+    // the row's badge and logs them every ten seconds while they change, and when the feature goes off.
+    static constexpr std::uint32_t kCoreHookReadMs = 1000, kCoreHookLogMs = 10000;
+    struct CoreHook {
+        const char* id;          // the feature
+        const char* name;        // in the log
+        const char* set;         // VI_SET_...(bool) -> int: 1 done, 0 the hook could not be enabled
+        const char* counts;      // VI_GET_..._COUNTS() -> (acted << 32) | seen
+        const char* seen;        // what is counted
+        const char* acted;       // what was done to them
+        const char* note;        // shown when switched on
+        bool everyFrame;         // told again every frame while on: the core reads the player's ped again
+        std::size_t feature = 0;  // index in features_
+        bool sent = false;       // the core was last told "on"
+        std::uint64_t logged = 0;
+        std::uint32_t readAt = 0, logAt = 0;
+        std::string badge;       // "acted/seen" while on
+    };
+    CoreHook coreHooks_[3] = {
+        {"weapon.jamothers", "jam their guns", "VI_SET_JAM_OTHER_GUNS", "VI_GET_JAM_OTHER_GUNS_COUNTS", "ammo writes", "emptied",
+         "Jam their guns: every other gun runs dry at its next shot, mission allies' too", true},
+        {"weapon.ammolock", "unlimited ammo (hook)", "VI_SET_PLAYER_AMMO_LOCK", "VI_GET_PLAYER_AMMO_LOCK_COUNTS", "ammo writes", "held",
+         "Unlimited ammo: the clip and reserve of your own weapons no longer go down", true},
+        {"player.damageblock", "god mode (damage hook)", "VI_SET_PLAYER_DAMAGE_BLOCK", "VI_GET_PLAYER_DAMAGE_BLOCK_COUNTS", "damage events",
+         "blocked", "God mode (damage hook): damage to you is dropped; a vehicle you are in can still be damaged", false},
+    };
+    const CoreHook* CoreHookFor(const Feature& f) const {
+        for (const auto& h : coreHooks_)
+            if (f.id == h.id) return &h;
+        return nullptr;
+    }
+    // Tells the core. A switch-on it refuses (the hook could not be enabled) turns the feature off.
+    void SendCoreHook(CoreHook& h, Feature& f, bool on) {
+        if (!exists_(h.set)) {
+            h.sent = false;
+            h.badge.clear();
+            return;
+        }
+        const int rc = shvi::invoke<int>(shvi::sdk::EngineHash(h.set), on);
+        if (on && rc != 1) {
+            f.on = false;
+            h.sent = false;
+            h.badge.clear();
+            Notify(f.label + ": the game's hook could not be switched on (see shvi.log)");
+            return;
+        }
+        if (on && !h.sent) {
+            h.logged = 0;
+            h.readAt = h.logAt = ctx_.nowMs;
+            h.badge = "0/0";
+            Notify(h.note);
+        } else if (!on && h.sent) {
+            LogCoreHook(h, " off");
+            h.badge.clear();
+        }
+        h.sent = on;
+    }
+    void LogCoreHook(CoreHook& h, const char* state) {
+        const std::uint64_t c = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash(h.counts));
+        h.logged = c;
+        char b[160];
+        std::snprintf(b, sizeof(b), "trainer: %s%s: %u of %u %s %s", h.name, state, static_cast<unsigned>(c >> 32),
+                      static_cast<unsigned>(c & 0xFFFFFFFFu), h.seen, h.acted);
+        Log(b);
+    }
+    // Every frame: what the core was told follows each feature (also when it was refused or locked since), and
+    // the counts are read for the badge and the log.
+    void StepCoreHooks(std::uint32_t now) {
+        for (auto& h : coreHooks_) {
+            Feature& f = features_[h.feature];
+            const bool want = f.on && Usable(f);
+            if (want && (!h.sent || h.everyFrame)) SendCoreHook(h, f, true);
+            else if (!want && h.sent) SendCoreHook(h, f, false);
+            if (!h.sent || now - h.readAt < kCoreHookReadMs) continue;
+            h.readAt = now;
+            const std::uint64_t c = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash(h.counts));
+            h.badge = std::to_string(c >> 32) + "/" + std::to_string(c & 0xFFFFFFFFu);
+            if (c != h.logged && now - h.logAt >= kCoreHookLogMs) {
+                h.logAt = now;
+                LogCoreHook(h, "");
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- ported from gta6master (see progress, reward, vehpart)
     // The story character played now, or nullptr (logged with the hash read).
     const progress::Character* Played(const char* what) {
@@ -3071,6 +3161,14 @@ private:
         // ============================================================ PLAYER
         Toggle(C::Player, "player.god", "Invincible", {"SET_ENTITY_INVINCIBLE"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::SET_ENTITY_INVINCIBLE(c.ped, f.on); });
+        // The hook features (StepCoreHooks): a detour in the core does the work on the game's threads. Not checked
+        // in game by this project: experimental through their names' confidence.
+        auto coreHook = [this](std::size_t i, Category cat, const char* label, std::vector<const char*> needs) {
+            Toggle(cat, coreHooks_[i].id, label, std::move(needs), Hold::None,
+                   [this, i](Ctx&, Feature& f) { SendCoreHook(coreHooks_[i], f, f.on); });
+            coreHooks_[i].feature = features_.size() - 1;
+        };
+        coreHook(2, C::Player, "God mode (drops damage to you)", {"VI_SET_PLAYER_DAMAGE_BLOCK", "VI_GET_PLAYER_DAMAGE_BLOCK_COUNTS"});
         // The second story character's ped exists all the time, parked off-world (seen in game, run 23).
         Action(C::Player, "player.bringsecond", "Bring the second character here", {"VI_GET_SECONDARY_PLAYER_PED", "SET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) {
@@ -3349,6 +3447,10 @@ private:
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_REFILL_AMMO_IN_CURRENT_PED_WEAPON(c.ped);
                });
+        // Both on the game's ammo setters (StepCoreHooks): every weapon the player holds, clip and reserve; and
+        // every weapon somebody else holds, emptied at its next shot or reload.
+        coreHook(1, C::Weapons, "Unlimited ammo, clip and reserve", {"VI_SET_PLAYER_AMMO_LOCK", "VI_GET_PLAYER_AMMO_LOCK_COUNTS"});
+        coreHook(0, C::Weapons, "Jam everyone else's guns", {"VI_SET_JAM_OTHER_GUNS", "VI_GET_JAM_OTHER_GUNS_COUNTS"});
         Action(C::Weapons, "weapon.fillclip", "Fill clip of best weapon",
                {"GET_BEST_PED_WEAPON", "GET_MAX_AMMO_IN_CLIP", "SET_AMMO_IN_CLIP"}, [](Ctx& c, Feature&) {
                    std::uint32_t w = A::GET_BEST_PED_WEAPON(c.ped, false, true);

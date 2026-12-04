@@ -2017,6 +2017,106 @@ void TestReadableLabels() {
     }
 }
 
+// ------------------------------------------------------------------ hooks in the core (KillianG's gta6-mod-sdk)
+// The row's badge, from the page of a category.
+std::string BadgeOf(trainer::Trainer& t, const char* page, const char* label) {
+    shvi::ui::Menu menu("FRO TRAINER");
+    t.BuildMenu(menu);
+    for (const auto& it : menu.Root().Items())
+        if (it.label == page && it.page)
+            for (const auto& row : it.page->Items())
+                if (row.label == label) return row.Badge();
+    return "(no row)";
+}
+
+void TestCoreHookFeatures() {
+    Fixture fx;
+    for (const char* id : {"weapon.jamothers", "weapon.ammolock", "player.damageblock"}) {
+        const trainer::Feature* f = fx.t.Find(id);
+        CHECK(f && f->kind == trainer::Kind::Toggle && f->available && f->experimental && !f->checked && !f->risk);
+    }
+    auto section = [&](trainer::Category cat, const std::string& id) {
+        std::string head;
+        for (const auto& e : fx.t.Ordered(cat)) {
+            if (e.first) head = e.first;
+            if (e.second->id == id) return head;
+        }
+        return std::string("(not listed)");
+    };
+    CHECK(section(trainer::Category::Player, "player.damageblock") == "Health");
+    CHECK(section(trainer::Category::Weapons, "weapon.ammolock") == "Ammo" && section(trainer::Category::Weapons, "weapon.jamothers") == "Ammo");
+    CHECK(BadgeOf(fx.t, "Weapons", "Jam everyone else's guns") == "EXP");  // off: the usual badge
+
+    // Jam their guns: on, then told again every frame (the core reads the player's ped object again).
+    const std::uint64_t counts = (std::uint64_t{3} << 32) | 40;
+    g_results[H("VI_SET_JAM_OTHER_GUNS")] = {1};
+    g_results[H("VI_GET_JAM_OTHER_GUNS_COUNTS")] = {counts};
+    CHECK(fx.t.Set("weapon.jamothers", true));
+    CHECK(Count("VI_SET_JAM_OTHER_GUNS") == 1 && Last("VI_SET_JAM_OTHER_GUNS")->args == Args{1});
+    CHECK(LoggedPart("Jam their guns: every other gun runs dry"));
+    CHECK(BadgeOf(fx.t, "Weapons", "Jam everyone else's guns") == "0/0");
+    fx.Frame();
+    fx.Frame();
+    CHECK(Count("VI_SET_JAM_OTHER_GUNS") == 3 && Last("VI_SET_JAM_OTHER_GUNS")->args == Args{1});
+    CHECK(Count("VI_GET_JAM_OTHER_GUNS_COUNTS") == 0);  // read once a second
+    fx.Frame(1000);
+    CHECK(Count("VI_GET_JAM_OTHER_GUNS_COUNTS") == 1 && BadgeOf(fx.t, "Weapons", "Jam everyone else's guns") == "3/40");
+    CHECK(!LoggedPart("trainer: jam their guns: "));  // logged every ten seconds
+    fx.Frame(10000);
+    CHECK(g_log.back() == "trainer: jam their guns: 3 of 40 ammo writes emptied");
+    std::size_t logs = g_log.size();
+    fx.Frame(10000);
+    CHECK(g_log.size() == logs);  // unchanged counts: not logged again
+    g_results[H("VI_GET_JAM_OTHER_GUNS_COUNTS")] = {(std::uint64_t{5} << 32) | 60};
+    CHECK(fx.t.Set("weapon.jamothers", false));
+    CHECK(Last("VI_SET_JAM_OTHER_GUNS")->args == Args{0});
+    CHECK(g_log.back() == "trainer: jam their guns off: 5 of 60 ammo writes emptied");
+    CHECK(BadgeOf(fx.t, "Weapons", "Jam everyone else's guns") == "EXP");
+    int sets = Count("VI_SET_JAM_OTHER_GUNS"), reads = Count("VI_GET_JAM_OTHER_GUNS_COUNTS");
+    fx.Frame(2000);
+    CHECK(Count("VI_SET_JAM_OTHER_GUNS") == sets && Count("VI_GET_JAM_OTHER_GUNS_COUNTS") == reads);  // off: left alone
+
+    // God mode through the damage hook: told once, not every frame; its counts as blocked/seen.
+    g_results[H("VI_SET_PLAYER_DAMAGE_BLOCK")] = {1};
+    g_results[H("VI_GET_PLAYER_DAMAGE_BLOCK_COUNTS")] = {(std::uint64_t{2} << 32) | 9};
+    CHECK(fx.t.Set("player.damageblock", true));
+    fx.Frame();
+    fx.Frame(1000);
+    CHECK(Count("VI_SET_PLAYER_DAMAGE_BLOCK") == 1 && BadgeOf(fx.t, "Player", "God mode (drops damage to you)") == "2/9");
+    CHECK(fx.t.Status().find("a vehicle you are in can still be damaged") != std::string::npos);
+    // locked since (experimental features switched off): the core is told off; allowed again: on again
+    fx.t.settings.allowExperimental = false;
+    fx.Frame();
+    CHECK(Count("VI_SET_PLAYER_DAMAGE_BLOCK") == 2 && Last("VI_SET_PLAYER_DAMAGE_BLOCK")->args == Args{0});
+    CHECK(g_log.back() == "trainer: god mode (damage hook) off: 2 of 9 damage events blocked");
+    fx.t.settings.allowExperimental = true;
+    fx.Frame();
+    CHECK(Count("VI_SET_PLAYER_DAMAGE_BLOCK") == 3 && Last("VI_SET_PLAYER_DAMAGE_BLOCK")->args == Args{1});
+    CHECK(fx.t.Set("player.damageblock", false) && Last("VI_SET_PLAYER_DAMAGE_BLOCK")->args == Args{0});
+
+    // Unlimited ammo: a switch-on the core refuses (its hook could not be enabled) turns the feature off, once.
+    g_results[H("VI_SET_PLAYER_AMMO_LOCK")] = {0};
+    fx.t.Set("weapon.ammolock", true);
+    CHECK(!fx.t.Find("weapon.ammolock")->on && Count("VI_SET_PLAYER_AMMO_LOCK") == 1);
+    CHECK(fx.t.Status() == "Unlimited ammo, clip and reserve: the game's hook could not be switched on (see shvi.log)");
+    fx.Frame();
+    CHECK(Count("VI_SET_PLAYER_AMMO_LOCK") == 1 && Count("VI_GET_PLAYER_AMMO_LOCK_COUNTS") == 0);
+    g_results[H("VI_SET_PLAYER_AMMO_LOCK")] = {1};
+    CHECK(fx.t.Set("weapon.ammolock", true) && fx.t.Find("weapon.ammolock")->on);
+    CHECK(fx.t.Set("weapon.ammolock", false) && Last("VI_SET_PLAYER_AMMO_LOCK")->args == Args{0});
+
+    // Not bound (the game's code differs from this build): greyed out, with the reason, and never called.
+    g_bound.erase(H("VI_SET_JAM_OTHER_GUNS"));
+    fx.t.Refresh();
+    trainer::Feature* jam = fx.t.Find("weapon.jamothers");
+    CHECK(!jam->available && jam->missing == "VI_SET_JAM_OTHER_GUNS" && fx.t.Hint(*jam) == "Needs VI_SET_JAM_OTHER_GUNS");
+    sets = Count("VI_SET_JAM_OTHER_GUNS");
+    jam->on = true;
+    CHECK(!fx.t.Activate(*jam) && !jam->on);
+    fx.Frame();
+    CHECK(Count("VI_SET_JAM_OTHER_GUNS") == sets);
+}
+
 }  // namespace
 
 // FRO Trainer updates against a fake GitHub: check, install with SHA-256 checks, roll back on a failure.
@@ -2195,6 +2295,7 @@ int main() {
     TestRestrictedWeaponControls();
     TestLoadoutSearch();
     TestReadableLabels();
+    TestCoreHookFeatures();
     std::printf("trainer tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

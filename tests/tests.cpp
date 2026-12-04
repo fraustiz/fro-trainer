@@ -17,6 +17,7 @@
 #include "shvi/shvi.hpp"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
+#include "games/gta6/vi_combat_hooks.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_vehicle_items.h"
@@ -2271,6 +2272,209 @@ TEST(experimental_vehicle_task_keeps_generic_token_distinct_from_base_class) {
     CHECK(ve::ValidTaskType(0xAFAu, 0x8000002Fu, 0x8000002Eu));
     CHECK(!ve::ValidTaskType(0xAFAu, 0x8000002Eu, 0x8000002Fu));
     CHECK(!ve::ValidTaskType(0xAFBu, 0x8000002Fu, 0x8000002Eu));
+}
+
+// ------------------------------------------------------------------ ammo and damage hooks (vi_combat_hooks.h)
+namespace {
+namespace vch = shvi::gta6::combat;
+template <class T>
+void PutAt(std::uint8_t* object, std::uintptr_t offset, T v) {
+    std::memcpy(object + offset, &v, sizeof v);
+}
+std::uintptr_t Addr(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
+std::uintptr_t g_combatPed = 0;
+std::uintptr_t FakeEntityFromHandle(std::uint32_t handle) { return handle == 0x60123 ? g_combatPed : 0; }
+}  // namespace
+
+TEST(combat_holder_is_read_from_the_ammo_store) {
+    std::uintptr_t vt = 0x146396DB0, info = 0x1000, ped = 0x2000, other = 0x3000;
+    CHECK(vch::ClassifyHolder(vt, vt, ped, ped, info) == vch::Holder::Player);
+    CHECK(vch::ClassifyHolder(vt, vt, info, 0, info) == vch::Holder::Player);    // the info object itself
+    CHECK(vch::ClassifyHolder(vt, vt, other, ped, info) == vch::Holder::Other);
+    CHECK(vch::ClassifyHolder(vt, vt, ped, 0, info) == vch::Holder::Other);      // ped object not known yet
+    CHECK(vch::ClassifyHolder(vt + 8, vt, ped, ped, info) == vch::Holder::Unknown);  // not an ammo store
+    CHECK(vch::ClassifyHolder(0, vt, ped, ped, info) == vch::Holder::Unknown);   // no store
+    CHECK(vch::ClassifyHolder(vt, vt, 0, ped, info) == vch::Holder::Unknown);    // a store that names nobody
+    CHECK(vch::ClassifyHolder(vt, vt, ped, ped, 0) == vch::Holder::Unknown);     // no player
+    std::int32_t current = 1, none = -1;
+    std::uint32_t two = 2, empty = 0;
+    CHECK(vch::PickRecord(-1, two, current) == 1 && vch::PickRecord(0, two, current) == 0);
+    CHECK(vch::PickRecord(5, two, current) == 1 && vch::PickRecord(-1, two, none) == -1 && vch::PickRecord(0, empty, current) == -1);
+    std::uintptr_t victim = 0x4000, twin = 0x5000;
+    std::uint32_t handle = 0x60123, otherHandle = 0x60124, noHandle = 0;
+    CHECK(vch::IsLocalPlayer(info, info, noHandle, noHandle));
+    CHECK(vch::IsLocalPlayer(twin, info, handle, handle));
+    CHECK(!vch::IsLocalPlayer(victim, info, otherHandle, handle));
+    CHECK(!vch::IsLocalPlayer(victim, info, noHandle, noHandle));  // a player without a handle matches only itself
+    CHECK(!vch::IsLocalPlayer(victim, 0, handle, handle));
+    std::uint32_t acted = 3, seen = 7;
+    CHECK(vch::PackCounts(acted, seen) == ((std::uint64_t{3} << 32) | 7));
+}
+
+TEST(combat_ammo_rules_keep_the_present_count_and_empty_other_guns) {
+    using H = vch::Holder;
+    using Act = vch::AmmoAct;
+    bool on = true, off = false, known = true;
+    auto d = vch::DecideAmmo(off, on, H::Player, known, 29, true, 30);  // a shot: the present count stays
+    CHECK(d.value == 30 && d.act == Act::Held);
+    d = vch::DecideAmmo(off, on, H::Player, known, 40, true, 30);  // a reload or a pickup raises it
+    CHECK(d.value == 40 && d.act == Act::Pass);
+    d = vch::DecideAmmo(off, on, H::Player, known, 29, false, 0);  // no present count (the clip of a plain weapon)
+    CHECK(d.value == 29 && d.act == Act::Pass);
+    d = vch::DecideAmmo(off, on, H::Other, known, 29, true, 30);  // somebody else's: the lock leaves it
+    CHECK(d.value == 29 && d.act == Act::Pass);
+    d = vch::DecideAmmo(on, off, H::Other, known, 29, false, 0);  // jam: a shot empties it
+    CHECK(d.value == 0 && d.act == Act::Emptied);
+    d = vch::DecideAmmo(on, off, H::Other, known, 60, false, 0);  // and a reload puts nothing in
+    CHECK(d.value == 0 && d.act == Act::Emptied);
+    d = vch::DecideAmmo(on, off, H::Other, !known, 29, false, 0);  // player's ped not known: nothing emptied
+    CHECK(d.value == 29 && d.act == Act::Pass);
+    d = vch::DecideAmmo(on, off, H::Other, known, 0, false, 0);  // already empty: not counted
+    CHECK(d.value == 0 && d.act == Act::Pass);
+    d = vch::DecideAmmo(on, off, H::Unknown, known, 29, false, 0);  // no known holder: left alone, counted apart
+    CHECK(d.value == 29 && d.act == Act::NoHolder);
+    d = vch::DecideAmmo(on, off, H::Player, known, 29, true, 30);  // jam never touches the player's guns
+    CHECK(d.value == 29 && d.act == Act::Pass);
+    d = vch::DecideAmmo(on, on, H::Player, known, 29, true, 30);
+    CHECK(d.value == 30 && d.act == Act::Held);
+}
+
+TEST(combat_ammo_write_reads_the_weapon_under_seh) {
+    alignas(16) static std::uint8_t weapon[0x1200], info[0x100], info2[0x100];
+    std::memset(weapon, 0, sizeof weapon);
+    std::memset(info, 0, sizeof info);
+    std::memset(info2, 0, sizeof info2);
+    std::uintptr_t store[2] = {};      // [0] the holder (store - 8), [1] the store's vtable
+    std::int32_t records[2 * 5] = {};  // two 20-byte records: clip at +0x0C, total at +0x10
+    std::uintptr_t global = Addr(info);
+    const std::uintptr_t vt = 0x146396DB0, ped = 0x7FF000123450, npc = 0x7FF000999990;
+    vch::CombatState s;
+    s.ammoVtable = vt;
+    s.playerGlobal = Addr(&global);
+    s.entityFromHandle = &FakeEntityFromHandle;
+    g_combatPed = ped;
+    PutAt<std::uint32_t>(info, vch::kEntityHandle, 0x60123);
+    PutAt<std::uint32_t>(info2, vch::kEntityHandle, 0x60124);
+    PutAt<std::uintptr_t>(weapon, vch::kWeaponStore, Addr(&store[1]));
+    PutAt<std::uint8_t>(weapon, vch::kWeaponFlags, 0x02);
+    PutAt<std::uintptr_t>(weapon, vch::kWeaponRecords, Addr(records));
+    PutAt<std::uint16_t>(weapon, vch::kWeaponRecordCount, 2);
+    PutAt<std::int32_t>(weapon, vch::kWeaponCurrentRecord, 1);
+    records[3] = 7;  // record 0: clip, total
+    records[4] = 50;
+    records[8] = 30;  // record 1 (current)
+    records[9] = 120;
+    store[0] = ped;
+    store[1] = vt;
+    const std::uintptr_t w = Addr(weapon);
+
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29 && s.lockCount.seen.load() == 0);  // all off: passes, not counted
+    vch::RefreshPlayerPed(s);  // what a switch-on does first
+    CHECK(s.cachedInfo.load() == global && s.cachedPed.load() == ped);
+    s.ammoLock.store(true);
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 30);   // the current record's clip stays
+    CHECK(vch::AmmoWrite(s, w, 100, -1, true) == 120);  // and its reserve
+    CHECK(vch::AmmoWrite(s, w, 6, 0, false) == 7);      // a record named by the caller
+    CHECK(vch::AmmoWrite(s, w, 31, -1, false) == 31);   // a reload raises it
+    CHECK(s.lockCount.acted.load() == 3 && s.lockCount.seen.load() == 4);
+    PutAt<std::uint8_t>(weapon, vch::kWeaponFlags, 0);  // a weapon without records: an i16 total, no clip
+    PutAt<std::int16_t>(weapon, vch::kWeaponPlainTotal, 12);
+    CHECK(vch::AmmoWrite(s, w, 11, -1, true) == 12 && vch::AmmoWrite(s, w, 11, -1, false) == 11);
+    PutAt<std::uint8_t>(weapon, vch::kWeaponFlags, 0x02);
+
+    store[0] = npc;  // somebody else's weapon
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29);
+    s.jam.store(true);
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 0 && vch::AmmoWrite(s, w, 60, -1, true) == 0);
+    CHECK(s.jamCount.acted.load() == 2 && s.jamCount.seen.load() == 2);
+    store[0] = 0;  // a store that names nobody
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29 && s.jamCount.noHolder.load() == 1);
+    store[0] = npc;  // not an ammo store
+    store[1] = vt + 0x10;
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29 && s.jamCount.noHolder.load() == 2);
+    store[1] = vt;
+
+    global = Addr(info2);  // another character: until its ped is read, nothing is emptied or held
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29);
+    store[0] = ped;
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29);
+    vch::RefreshPlayerPed(s);  // no ped object for that handle yet
+    CHECK(s.cachedInfo.load() == global && s.cachedPed.load() == 0);
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29);
+    CHECK(vch::AmmoWrite(s, 0x10, 29, -1, false) == 29);  // an unreadable weapon: the title's value
+    CHECK(s.jamCount.acted.load() == 2 && s.lockCount.acted.load() == 4);
+
+    s.jam.store(false);
+    s.ammoLock.store(false);
+    std::uint32_t seen = s.jamCount.seen.load();
+    CHECK(vch::AmmoWrite(s, w, 29, -1, false) == 29 && s.jamCount.seen.load() == seen);
+}
+
+TEST(combat_damage_is_dropped_only_for_the_player) {
+    alignas(16) static std::uint8_t info[0x100], twin[0x100], npc[0x100];
+    std::uintptr_t global = Addr(info);
+    vch::CombatState s;
+    s.playerGlobal = Addr(&global);
+    PutAt<std::uint32_t>(info, vch::kEntityHandle, 0x60123);
+    PutAt<std::uint32_t>(twin, vch::kEntityHandle, 0x60123);
+    PutAt<std::uint32_t>(npc, vch::kEntityHandle, 0x60200);
+    CHECK(!vch::BlockDamage(s, Addr(info)) && s.damageCount.seen.load() == 0);  // off
+    s.damageBlock.store(true);
+    CHECK(vch::BlockDamage(s, Addr(info)));
+    CHECK(vch::BlockDamage(s, Addr(twin)));  // the same handle
+    CHECK(!vch::BlockDamage(s, Addr(npc)));
+    CHECK(!vch::BlockDamage(s, 0x10));  // an unreadable victim
+    global = 0;                         // no player
+    CHECK(!vch::BlockDamage(s, Addr(info)));
+    CHECK(s.damageCount.acted.load() == 2 && s.damageCount.seen.load() == 5);
+    global = Addr(info);  // a player without a handle yet: only the info object itself
+    PutAt<std::uint32_t>(info, vch::kEntityHandle, 0);
+    PutAt<std::uint32_t>(twin, vch::kEntityHandle, 0);
+    CHECK(vch::BlockDamage(s, Addr(info)) && !vch::BlockDamage(s, Addr(twin)));
+}
+
+TEST(combat_hooks_need_this_builds_code_and_start_disabled) {
+    // Nothing installed yet: the switches refuse to go on.
+    CHECK(vch::SetJamOtherGuns(true) == 0 && !vch::g_combat.jam.load());
+    CHECK(vch::SetPlayerDamageBlock(true) == 0 && !vch::g_combat.damageBlock.load());
+    CHECK(vch::SetPlayerAmmoLock(false) == 1);
+    // A fake title image (address space only): this build's code at the ammo setters and entity_from_handle, one
+    // byte off at the damage handler.
+    const std::size_t size = vch::kAmmoStoreVtableRva + 0x1000;
+    const auto base = Addr(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(base != 0);
+    if (!base) return;
+    auto place = [base](std::uint32_t rva, const std::uint8_t* bytes, std::size_t n) {
+        void* page = VirtualAlloc(reinterpret_cast<void*>((base + rva) & ~std::uintptr_t{0xFFF}), 0x2000, MEM_COMMIT,
+                                  PAGE_EXECUTE_READWRITE);
+        if (!page) return false;
+        std::memset(page, 0xCC, 0x2000);
+        std::memcpy(reinterpret_cast<void*>(base + rva), bytes, n);
+        return true;
+    };
+    std::uint8_t damage[sizeof vch::kDamageEventBytes];
+    std::memcpy(damage, vch::kDamageEventBytes, sizeof damage);
+    damage[sizeof damage - 1] = static_cast<std::uint8_t>(damage[sizeof damage - 1] ^ 1u);
+    CHECK(place(vch::kSetClipRva, vch::kSetClipBytes, sizeof vch::kSetClipBytes) &&
+          place(vch::kSetTotalRva, vch::kSetTotalBytes, sizeof vch::kSetTotalBytes) &&
+          place(vch::kEntityFromHandleRva, vch::kEntityFromHandleBytes, sizeof vch::kEntityFromHandleBytes) &&
+          place(vch::kDamageEventRva, damage, sizeof damage));
+    static std::uintptr_t player = 0;  // no player: switching on calls nothing in the fake image
+    vch::InstallCombatHooks(base, size, Addr(&player));
+    CHECK(vch::g_combat.ammoReady && !vch::g_combat.damageReady);
+    CHECK(vch::SetPlayerDamageBlock(true) == 0);
+    const auto* clip = reinterpret_cast<const std::uint8_t*>(base + vch::kSetClipRva);
+    const auto* total = reinterpret_cast<const std::uint8_t*>(base + vch::kSetTotalRva);
+    CHECK(clip[0] == 0x41 && total[0] == 0x41);  // created, not enabled
+    CHECK(vch::SetJamOtherGuns(true) == 1 && vch::g_combat.jam.load());
+    CHECK(clip[0] == 0xE9 && total[0] == 0xE9);  // enabled: a jump to the detour
+    CHECK(vch::SetJamOtherGuns(false) == 1 && !vch::g_combat.jam.load());
+    CHECK(clip[0] == 0xE9 && vch::JamOtherGunsCounts() == 0);  // stays in place, passing calls through
+    CHECK(vch::SetPlayerAmmoLock(true) == 1 && vch::g_combat.ammoLock.load());
+    vch::DisableCombatHooks();
+    CHECK(!vch::g_combat.ammoLock.load());
+    CHECK(std::memcmp(clip, vch::kSetClipBytes, sizeof vch::kSetClipBytes) == 0 &&
+          std::memcmp(total, vch::kSetTotalBytes, sizeof vch::kSetTotalBytes) == 0);
 }
 
 int main() {
