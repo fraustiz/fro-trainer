@@ -99,6 +99,27 @@ foreach(p IN LISTS SHVI_PROXIES)
   install(TARGETS shvi_proxy_${p} RUNTIME DESTINATION proxies/${p})
 endforeach()
 
+# ---------------------------------------------------------------- Lua 5.4 (pinned) for the trainer's scripts (docs/LUA.md)
+# The lua.org release tarball, checked against its SHA-256 before it is unpacked. Every C file but the lua and luac
+# programs goes into a static library; the trainer opens only base, table, string, math and utf8, so the linker
+# leaves io, os, package, debug and coroutine out of trainer.asi. The sources are compiled as C++: a Lua error is then
+# a C++ exception, which unwinds the host's frames (destructors run) where longjmp would skip them.
+FetchContent_Declare(lua54
+  URL      https://www.lua.org/ftp/lua-5.4.8.tar.gz
+  URL_HASH SHA256=4F18DDAE154E793E46EEAB727C59EF1C0C0C2B744E7B94219710D76F530629AE
+  DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+  SOURCE_SUBDIR  _no_cmake_)  # we build it ourselves
+FetchContent_MakeAvailable(lua54)
+set(SHVI_LUA_SOURCES "")
+foreach(f lapi lauxlib lbaselib lcode lcorolib lctype ldblib ldebug ldo ldump lfunc lgc linit liolib llex lmathlib
+          lmem loadlib lobject lopcodes loslib lparser lstate lstring lstrlib ltable ltablib ltm lundump lutf8lib lvm lzio)
+  list(APPEND SHVI_LUA_SOURCES ${lua54_SOURCE_DIR}/src/${f}.c)
+endforeach()
+set_source_files_properties(${SHVI_LUA_SOURCES} PROPERTIES LANGUAGE CXX)
+add_library(lua54 STATIC ${SHVI_LUA_SOURCES})
+target_include_directories(lua54 PUBLIC ${lua54_SOURCE_DIR}/src)
+target_compile_options(lua54 PRIVATE /W0)
+
 # ---------------------------------------------------------------- tools, samples, tests
 add_executable(shvi_pick_proxy tools/pick_proxy/main.cpp)
 target_link_libraries(shvi_pick_proxy PRIVATE shvi_core_lib)
@@ -110,8 +131,9 @@ target_link_libraries(shvi_scan PRIVATE shvi_profiles)
 # Samples are built with the SDK's shvi_add_mod(), exactly like a mod made with the shvi CLI.
 shvi_add_mod(hello_engine SOURCES samples/hello_engine/hello_engine.c NO_INSTALL)
 shvi_add_mod(menu_demo SOURCES samples/menu_demo/menu_demo.cpp NO_INSTALL)
-# The trainer: mod-menu logic on the generated NativeDB wrappers (sdk/include/shvi/natives_full.hpp).
-shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp NO_INSTALL)
+# The trainer: mod-menu logic on the generated NativeDB wrappers (sdk/include/shvi/natives_full.hpp), with the Lua
+# script host (FRO_LUA, samples/trainer/fro_lua.hpp).
+shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp LIBS lua54 DEFINES FRO_LUA=1 NO_INSTALL)
 # KLBF radio companion: tells KLBF's radio the player's station, without the trainer.
 shvi_add_mod(klbf_radio SOURCES samples/klbf_radio/klbf_radio.cpp NO_INSTALL)
 
@@ -123,6 +145,12 @@ add_executable(shvi_trainer_tests tests/trainer_tests.cpp)
 target_include_directories(shvi_trainer_tests PRIVATE sdk/include)
 target_compile_options(shvi_trainer_tests PRIVATE /bigobj)
 add_test(NAME trainer_logic COMMAND shvi_trainer_tests)
+add_executable(shvi_lua_tests tests/lua_tests.cpp)
+target_include_directories(shvi_lua_tests PRIVATE sdk/include)
+target_link_libraries(shvi_lua_tests PRIVATE lua54)
+target_compile_options(shvi_lua_tests PRIVATE /bigobj)
+target_compile_definitions(shvi_lua_tests PRIVATE SHVI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME trainer_lua COMMAND shvi_lua_tests)
 add_executable(shvi_trainer_summary tests/trainer_summary.cpp)
 target_include_directories(shvi_trainer_summary PRIVATE sdk/include)
 target_compile_options(shvi_trainer_summary PRIVATE /bigobj)

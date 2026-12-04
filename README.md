@@ -78,6 +78,9 @@ ajoute le véhicule aux favoris ou l'en retire.
 - **Misc** : écran et son, radio, journal. La vue à la première personne est bloquée : elle arrêtait le jeu.
 - **Settings** : taille du menu (gardée dans `shvi\trainer_settings.txt`), intervalle de réapplication,
   ligne d'état.
+- **Scripts** : les scripts Lua 5.4 posés dans `shvi\scripts\` (créé vide au premier lancement), leurs pages,
+  ceux qui se sont arrêtés avec leur erreur, et **Reload scripts**. API et exemples :
+  [`docs/LUA.md`](docs/LUA.md) et [`samples/trainer/scripts`](samples/trainer/scripts).
 
 Le badge `EXP` marque une fonction expérimentale. Une fonction bloquée affiche pourquoi.
 Chaque action écrit ce qu'elle a fait dans `shvi\shvi.log`.
@@ -87,8 +90,8 @@ Le plugin à part `klbf_radio.asi` ([`samples/klbf_radio`](samples/klbf_radio)) 
 
 ## Compiler
 
-Visual Studio 2022 (MSVC, MASM) et CMake 3.24 ou plus. MinHook, Dear ImGui et Zydis sont téléchargés à la
-configuration.
+Visual Studio 2022 (MSVC, MASM) et CMake 3.24 ou plus. MinHook, Dear ImGui, Zydis et Lua 5.4.8 sont
+téléchargés à la configuration.
 
 ```bat
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
