@@ -5,6 +5,7 @@
 #include "game_ready.h"
 #include "invoker.h"
 #include "native_context.h"
+#include "native_table.h"
 #include "online_guard.h"
 #include "pattern.h"
 #include "pe.h"
@@ -87,6 +88,10 @@ public:
     // into a fiber yield: calling the real one would put the borrowed game
     // thread to sleep instead of the plugin.
     virtual std::uint64_t WaitNativeHash() const { return 0; }
+
+    // The native table bound for the running build (names, ids, parameter types), or null. The native console
+    // reads its signatures from it. Fixed once Resolve returned Ok.
+    virtual const NativeTable* NativeTableInfo() const { return nullptr; }
 };
 
 std::vector<std::unique_ptr<GameProfile>> CreateGta6Profiles();

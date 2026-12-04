@@ -32,6 +32,7 @@ La couche VIctory doit charger le cœur : `VICTORY_LOAD_DLLS=<jeu>\shvi\shvi_cor
 | Changer une valeur | gauche / droite, ou pavé 4 / 6 | croix gauche / droite |
 | Valider | Entrée, ou pavé 5 | A |
 | Revenir | Retour arrière, ou pavé 0 | B |
+| Console des natives | la touche à gauche de 1 (`²` en AZERTY, `` ` `` en QWERTY) | |
 
 Dans les listes de véhicules, taper des lettres ou des chiffres lance la recherche, et **flèche droite**
 ajoute le véhicule aux favoris ou l'en retire.
@@ -75,7 +76,8 @@ ajoute le véhicule aux favoris ou l'en retire.
 - **Teleport** : point de passage (par la téléportation du jeu), positions enregistrées, coordonnées, no-clip.
 - **Time** et **Weather** : heure, préréglages, vitesse du jeu ; météo, pluie, vent.
 - **World** : circulation, piétons, actions autour de toi, carte, gravité.
-- **Misc** : écran et son, radio, journal. La vue à la première personne est bloquée : elle arrêtait le jeu.
+- **Misc** : écran et son, radio, journal, **Console** (la console des natives du cœur, voir
+  [`docs/CONSOLE.md`](docs/CONSOLE.md)). La vue à la première personne est bloquée : elle arrêtait le jeu.
 - **Settings** : taille du menu (gardée dans `shvi\trainer_settings.txt`), intervalle de réapplication,
   ligne d'état.
 - **Scripts** : les scripts Lua 5.4 posés dans `shvi\scripts\` (créé vide au premier lancement), leurs pages,

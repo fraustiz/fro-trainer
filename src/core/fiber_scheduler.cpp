@@ -61,6 +61,22 @@ void FiberScheduler::RemoveOwner(void* owner) {
     removals_.push_back(owner);
 }
 
+std::size_t FiberScheduler::PurgeOwner(void* owner) {
+    if (InScript()) return 0;  // deleting the running fiber would end the game thread
+    std::size_t n = 0;
+    {
+        std::lock_guard lock(mutex_);
+        n += static_cast<std::size_t>(std::erase_if(pending_, [owner](const std::unique_ptr<Script>& s) { return s->owner == owner; }));
+    }
+    for (auto& s : scripts_)
+        if (s->owner == owner) {
+            s->state = State::Removed;
+            ++n;
+        }
+    Reap();
+    return n;
+}
+
 void FiberScheduler::KillAll() {
     std::lock_guard lock(mutex_);
     killAll_ = true;

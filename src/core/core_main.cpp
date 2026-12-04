@@ -9,26 +9,36 @@
 //   <game>\shvi\crossmap\<build>.txt   optional hash crossmap
 //   <game>\shvi\denylist.txt          optional natives plugins may never call
 //   <game>\shvi\plugins\*.asi          plugins (C ABI, shvi.h)
+//   <game>\shvi\console.log, console.run, trace.log   the native console (docs/CONSOLE.md)
+//   <game>\shvi\hot_reload.on          optional: plugins load from copies in %TEMP%\shvi\<pid>-<n>, Insert reloads
 #include "callbacks.h"
 #include "crossmap.h"
 #include "denylist.h"
+#include "engine_call.h"
 #include "fiber_scheduler.h"
 #include "game_profile.h"
 #include "host_info.h"
+#include "hot_reload.h"
 #include "invoker.h"
 #include "log.h"
+#include "native_console.h"
 #include "online_guard.h"
 #include "overlay_d3d12.h"
 #include "overlay_drawlist.h"
 #include "shvi/shvi.h"
 
+#include <MinHook.h>
 #include <windows.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,10 +46,16 @@
 namespace shvi {
 namespace {
 
+struct LoadedPlugin {
+    std::wstring file;  // name in shvi\plugins
+    HMODULE module;
+};
+
 struct Core {
     HostInfo host;
     std::unique_ptr<GameProfile> profile;
     std::unique_ptr<Invoker> invoker;
+    EngineTable coreBindings;                  // names the core itself serves (VI_CONSOLE_*), before the profile's
     FiberScheduler scheduler;
     OnlineGuard guard;
     Crossmap crossmap;
@@ -51,7 +67,22 @@ struct Core {
     std::atomic<LONG_PTR> origWndProc{0};
     bool windowAnsi = false;
     std::vector<std::wstring_view> antiCheat;
-    std::vector<HMODULE> plugins;
+    std::vector<LoadedPlugin> plugins;
+    // Native console (docs/CONSOLE.md).
+    std::unique_ptr<console::Console> console;
+    std::atomic<bool> consoleUsable{false};    // the ready gate is open: the console takes keys and draws
+    std::atomic<bool> eatChar{false};          // the character message of the toggle key
+    std::mutex consoleLogMu;
+    FILE* consoleLog = nullptr;
+    std::wstring runPath;                      // shvi\console.run
+    ULONGLONG runPolledAt = 0;
+    FILETIME runStamp{}, runPending{};
+    bool runSeen = false;
+    // Hot reload: plugins from copies in <shadowRoot>\<pid>-<generation>.
+    bool hotReload = false;
+    std::wstring shadowRoot, pluginsDir;
+    std::uint32_t generation = 0;
+    std::atomic<bool> reloadRequested{false};
     std::uint64_t waitHash = 0;
     std::string gameName;
     // native_init/push/call state for the WAIT interception
@@ -65,10 +96,112 @@ Core* g = nullptr;
 alignas(16) std::uint64_t g_zero[4] = {};
 thread_local bool t_inTickCallback = false;  // natives allowed, WAIT not
 
+// ------------------------------------------------------------------ native console keys
+std::string Utf8(const wchar_t* w, int n) {
+    int len = WideCharToMultiByte(CP_UTF8, 0, w, n, nullptr, 0, nullptr, nullptr);
+    std::string s(len > 0 ? static_cast<std::size_t>(len) : 0, '\0');
+    if (len > 0) WideCharToMultiByte(CP_UTF8, 0, w, n, s.data(), len, nullptr, nullptr);
+    return s;
+}
+
+void PasteClipboard(HWND hwnd, console::Console& c) {
+    if (!OpenClipboard(hwnd)) return;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (auto* w = static_cast<const wchar_t*>(GlobalLock(h))) {
+            std::size_t n = wcsnlen(w, 4096);
+            c.Paste(Utf8(w, static_cast<int>(n)));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+}
+
+// A key pressed while the console is open: editing keys, Ctrl+V, else the text the layout gives for it.
+void ConsoleKeyDown(HWND hwnd, console::Console& c, std::uint32_t vk, std::uint32_t scan) {
+    using K = console::Console::Key;
+    switch (vk) {
+        case VK_RETURN: return c.Press(K::Enter);
+        case VK_ESCAPE: return c.Press(K::Escape);
+        case VK_BACK: return c.Press(K::Backspace);
+        case VK_DELETE: return c.Press(K::Delete);
+        case VK_LEFT: return c.Press(K::Left);
+        case VK_RIGHT: return c.Press(K::Right);
+        case VK_HOME: return c.Press(K::Home);
+        case VK_END: return c.Press(K::End);
+        case VK_UP: return c.Press(K::Up);
+        case VK_DOWN: return c.Press(K::Down);
+        case VK_PRIOR: return c.Press(K::PageUp);
+        case VK_NEXT: return c.Press(K::PageDown);
+        case VK_TAB: return c.Press(K::Tab);
+        default: break;
+    }
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (ctrl && !alt) {  // Ctrl+V pastes; other Ctrl shortcuts do nothing (Ctrl+Alt is AltGr: text)
+        if (vk == 'V') PasteClipboard(hwnd, c);
+        return;
+    }
+    BYTE state[256];
+    if (!GetKeyboardState(state)) return;
+    wchar_t buf[8];
+    // Flag 4: the keyboard state (a pending dead key) is left as it is.
+    int n = ToUnicode(vk, scan, state, buf, 8, 4);
+    if (n < 0) n = 1;  // a dead key: its spacing character
+    if (n > 0) c.Type(Utf8(buf, n));
+}
+
+// What the console does with a window message: lets it through, takes it (it reaches neither the plugins nor the
+// game), or passes it to the game only.
+enum class Route { Pass, Console, GameOnly };
+Route ConsoleMessage(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    console::Console* c = g->console.get();
+    const bool usable = c && g->consoleUsable.load();
+    auto scanOf = [&](std::uint32_t vk, bool* extended) {
+        *extended = ((l >> 24) & 1) != 0;
+        auto scan = static_cast<std::uint32_t>((l >> 16) & 0xFF);
+        return scan ? scan : MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    };
+    switch (msg) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN: {
+            const auto vk = static_cast<std::uint32_t>(w & 0xFF);
+            const bool repeat = ((l >> 30) & 1) != 0;
+            bool ext = false;
+            const std::uint32_t scan = scanOf(vk, &ext);
+            if (usable && msg == WM_KEYDOWN && console::IsToggleScanCode(scan, ext)) {
+                if (!repeat) c->Toggle();
+                g->eatChar = true;
+                return Route::Console;
+            }
+            g->eatChar = false;
+            if (!usable || !c->IsOpen()) {
+                if (msg == WM_KEYDOWN && vk == VK_INSERT && !repeat && g->hotReload) g->reloadRequested = true;
+                return Route::Pass;
+            }
+            if (msg == WM_SYSKEYDOWN) return Route::GameOnly;  // Alt combinations stay the game's (Alt+Tab, Alt+F4)
+            ConsoleKeyDown(hwnd, *c, vk, scan);
+            return Route::Console;
+        }
+        case WM_KEYUP:
+        case WM_SYSKEYUP: {
+            bool ext = false;
+            const std::uint32_t scan = scanOf(static_cast<std::uint32_t>(w & 0xFF), &ext);
+            // The toggle key's up is ours like its down; every other up passes, so nothing stays held in the game.
+            return usable && console::IsToggleScanCode(scan, ext) ? Route::Console : Route::Pass;
+        }
+        case WM_CHAR:
+        case WM_DEADCHAR:
+            if (g->eatChar.exchange(false)) return Route::Console;
+            return usable && c->IsOpen() ? Route::Console : Route::Pass;
+        default: return Route::Pass;
+    }
+}
+
 // ------------------------------------------------------------------ keyboard
 LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto orig = reinterpret_cast<WNDPROC>(g->origWndProc.load());
-    if (auto ev = TranslateKeyMessage(msg, w, l); ev && !g->guard.Latched()) {
+    const Route route = g->guard.Latched() ? Route::Pass : ConsoleMessage(hwnd, msg, w, l);
+    if (route == Route::Console) return 0;
+    if (auto ev = TranslateKeyMessage(msg, w, l); ev && route == Route::Pass && !g->guard.Latched()) {
         static std::atomic<int> logged{0};
         if (ev->down && logged.fetch_add(1) < 20) SHVI_LOG("keyboard: key 0x%02X down", ev->vk);
         g->keys.Run(ev->vk, ev->down ? 1 : 0);
@@ -86,7 +219,7 @@ BOOL CALLBACK FindMainWindow(HWND hwnd, LPARAM out) {
 
 // Subclass the game window once it exists (it may appear after we start).
 void TryInstallKeyboardHook() {
-    if (g->window.load() || g->keys.Size() == 0) return;
+    if (g->window.load() || (g->keys.Size() == 0 && !g->console)) return;
     HWND hwnd = nullptr;
     EnumWindows(FindMainWindow, reinterpret_cast<LPARAM>(&hwnd));
     if (!hwnd) return;
@@ -135,6 +268,120 @@ void OverlayOffForLatch() {
     overlay::SetEnabled(false);
 }
 
+// ------------------------------------------------------------------ native console, game side
+void ReloadPlugins();  // below, with the plugin loader
+
+// shvi\console.run: its lines run when the file changes (checked every 500 ms; a change is taken once the time
+// stamp held still for one check, so a file being saved is not run half written). Not run for the time stamp it
+// already had when the game started.
+void PollRunFile() {
+    ULONGLONG now = GetTickCount64();
+    if (now - g->runPolledAt < 500) return;
+    g->runPolledAt = now;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    FILETIME stamp{};
+    if (GetFileAttributesExW(g->runPath.c_str(), GetFileExInfoStandard, &fad)) stamp = fad.ftLastWriteTime;
+    auto same = [](const FILETIME& a, const FILETIME& b) {
+        return a.dwLowDateTime == b.dwLowDateTime && a.dwHighDateTime == b.dwHighDateTime;
+    };
+    if (!g->runSeen) {
+        g->runSeen = true;
+        g->runStamp = g->runPending = stamp;
+        return;
+    }
+    if (same(stamp, g->runStamp)) return;
+    if (!same(stamp, g->runPending)) {
+        g->runPending = stamp;  // changed: run it once it holds still
+        return;
+    }
+    g->runStamp = stamp;
+    if (!stamp.dwLowDateTime && !stamp.dwHighDateTime) return;  // removed
+    std::ifstream in(g->runPath, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::vector<std::string> lines = console::ScriptLines(ss.str());
+    g->console->Print("console.run changed: " + std::to_string(lines.size()) + " line(s)");
+    g->console->RunScript(lines);
+}
+
+// Inside the tick, natives allowed: typed and scripted lines, the tracer's notices, controls held off while open.
+void StepConsole() {
+    console::Console* c = g->console.get();
+    if (!c) return;
+    g->consoleUsable = true;
+    PollRunFile();
+    c->Step();
+    static const std::uint64_t kPoll = EngineHash("VI_TRACE_POLL");
+    if (g->invoker->HasMapped(kPoll))
+        if (auto msg = g->invoker->Invoke<std::uint64_t>(kPoll)) c->Notify(reinterpret_cast<const char*>(msg));
+    if (c->IsOpen()) {
+        static const std::uint64_t kTyping = EngineHash("UI_DISABLE_TYPING_CONTROLS"), kMenu = EngineHash("UI_DISABLE_MENU_CONTROLS");
+        if (g->invoker->HasMapped(kTyping)) g->invoker->Invoke<void>(kTyping);
+        if (g->invoker->HasMapped(kMenu)) g->invoker->Invoke<void>(kMenu);
+    }
+}
+
+std::uint32_t Rgba(std::uint32_t r, std::uint32_t gr, std::uint32_t b, std::uint32_t a) { return r << 24 | gr << 16 | b << 8 | a; }
+
+// After the plugins drew: the console on top of everything, across the top of the screen.
+void DrawConsole() {
+    if (!g->console) return;
+    constexpr std::size_t kRows = 20;
+    constexpr float kScale = 0.26f, kLine = 0.0185f, kPad = 0.008f, kX = 0.012f;
+    const console::Console::View v = g->console->Snapshot(kRows);
+    overlay::DrawList& d = overlay::GlobalDrawList();
+    const std::uint32_t accent = Rgba(255, 92, 140, 255);
+    if (!v.open) {
+        if (v.notice.empty()) return;
+        d.AddRect(0.0f, 0.0f, 1.0f, kLine + 2 * kPad, Rgba(8, 10, 14, 215));
+        d.AddRect(0.0f, kLine + 2 * kPad, 1.0f, 0.002f, accent);
+        d.AddText(v.notice, kX, kPad, kScale, Rgba(235, 235, 240, 255), 0, overlay::kFontRegular);
+        return;
+    }
+    const float outH = kRows * kLine;
+    const float inputY = kPad + outH + kPad;
+    const float panelH = inputY + kLine + kPad;
+    d.AddRect(0.0f, 0.0f, 1.0f, panelH, Rgba(8, 10, 14, 228));
+    d.AddRect(0.0f, inputY - kPad * 0.5f, 1.0f, 0.0015f, Rgba(255, 255, 255, 40));
+    d.AddRect(0.0f, panelH, 1.0f, 0.002f, accent);
+    for (std::size_t i = 0; i < v.lines.size(); ++i) {
+        using LK = console::Console::LineKind;
+        const auto& line = v.lines[i];
+        std::uint32_t color = line.kind == LK::Echo     ? Rgba(140, 190, 255, 255)
+                              : line.kind == LK::Error  ? Rgba(255, 115, 105, 255)
+                              : line.kind == LK::Result ? Rgba(240, 240, 245, 255)
+                                                        : Rgba(185, 185, 195, 255);
+        d.AddText(line.text, kX, kPad + static_cast<float>(i) * kLine, kScale, color, 0, overlay::kFontRegular);
+    }
+    const std::uint32_t dim = Rgba(150, 150, 160, 255);
+    if (v.above) d.AddText(std::to_string(v.above) + " more above (PgUp)", 1.0f - kX, kPad, kScale, dim, 2, overlay::kFontRegular);
+    if (v.below)
+        d.AddText(std::to_string(v.below) + " more below (PgDn)", 1.0f - kX, kPad + outH - kLine, kScale, dim, 2,
+                  overlay::kFontRegular);
+    std::string input = v.input;
+    input.insert(v.cursor <= input.size() ? v.cursor : input.size(), "|");
+    d.AddText("> " + input, kX, inputY, kScale, Rgba(255, 255, 255, 255), 0, overlay::kFontRegular);
+    d.AddText("native console", 1.0f - kX, inputY, kScale, dim, 2, overlay::kFontRegular);
+
+    // Below the panel: the signature of the native being typed, then the suggestions (Tab takes the first).
+    std::vector<std::pair<std::string, std::uint32_t>> extra;
+    if (!v.hint.empty()) extra.emplace_back(v.hint, Rgba(255, 214, 120, 255));
+    for (std::size_t i = 0; i < v.suggestions.size(); ++i)
+        extra.emplace_back((i == 0 ? "Tab: " : "     ") + v.suggestions[i], Rgba(200, 200, 210, 255));
+    if (extra.empty()) return;
+    const float top = panelH + 0.002f;
+    d.AddRect(0.0f, top, 1.0f, static_cast<float>(extra.size()) * kLine + 2 * kPad, Rgba(8, 10, 14, 205));
+    for (std::size_t i = 0; i < extra.size(); ++i)
+        d.AddText(extra[i].first, kX, top + kPad + static_cast<float>(i) * kLine, kScale, extra[i].second, 0,
+                  overlay::kFontRegular);
+}
+
+// The console is not usable while plugins are paused (loading, gate closed): it closes and lets keys through.
+void ConsoleOff() {
+    g->consoleUsable = false;
+    if (g->console && g->console->IsOpen()) g->console->SetOpen(false);
+}
+
 void OnTick() {  // game script thread, once per frame
     if (!g || g->guard.Latched()) return;
 
@@ -148,6 +395,7 @@ void OnTick() {  // game script thread, once per frame
     }
     if (!g->guard.Latched()) g->guard.Report(g->profile->QueryMode(*g->invoker));
     if (g->guard.Latched()) {
+        ConsoleOff();
         g->scheduler.KillAll();
         g->scheduler.Tick();  // reaps the fibers
         OverlayOffForLatch();  // the guard just latched: the menu vanishes, the overlay goes inert
@@ -157,19 +405,29 @@ void OnTick() {  // game script thread, once per frame
     if (g->ready.Changed())
         SHVI_LOG("game-ready gate %s", open ? "open: plugins run" : "closed: plugins paused");
     if (!open) {
+        ConsoleOff();
         if (g->ready.Changed()) overlay::FinishTickDrawList(false);  // gate just closed: drop the last frame
         return;
     }
     t_inTickCallback = true;
+    StepConsole();
     g->tickCallbacks.Run();
     t_inTickCallback = false;
     if (g->guard.Latched()) {
+        ConsoleOff();
         OverlayOffForLatch();
         return;
     }
     g->scheduler.Tick();
-    if (g->guard.Latched()) OverlayOffForLatch();
-    else overlay::FinishTickDrawList(true);
+    if (g->guard.Latched()) {
+        ConsoleOff();
+        OverlayOffForLatch();
+        return;
+    }
+    // Hot reload: here, with every script fiber back in its wait and no plugin code on this stack.
+    if (g->reloadRequested.exchange(false)) ReloadPlugins();
+    DrawConsole();
+    overlay::FinishTickDrawList(true);
 }
 
 // ------------------------------------------------------------------ C ABI
@@ -406,8 +664,157 @@ std::string Narrow(const std::wstring& w) {
     return s;
 }
 
+// ------------------------------------------------------------------ hot reload (docs/CONSOLE.md)
+// With shvi\hot_reload.on (or SHVI_HOT_RELOAD=1), plugins load from copies in %TEMP%\shvi\<pid>-<generation>\, so
+// the files in shvi\plugins can be rebuilt while the game runs, and Insert or the console's `reload` loads them
+// again. A plugin finds its own folder (shvi_mod_data_dir) and the trainer its update target through
+// GetModuleFileName: for a module loaded from a copy, the two detours below answer the original path.
+using ModuleFileNameWFn = DWORD(WINAPI*)(HMODULE, LPWSTR, DWORD);
+using ModuleFileNameAFn = DWORD(WINAPI*)(HMODULE, LPSTR, DWORD);
+ModuleFileNameWFn g_moduleFileNameW = nullptr;
+ModuleFileNameAFn g_moduleFileNameA = nullptr;
+std::wstring g_shadowRoot, g_shadowPlugins;  // fixed before the detours go in
+
+std::optional<std::wstring> OriginalOfCopy(HMODULE m) {
+    if (!m || !g_moduleFileNameW) return std::nullopt;
+    wchar_t buf[1024];
+    DWORD n = g_moduleFileNameW(m, buf, 1024);
+    if (!n || n >= 1024) return std::nullopt;
+    return reload::MapShadowPath(std::wstring_view(buf, n), g_shadowRoot, g_shadowPlugins);
+}
+
+DWORD WINAPI ModuleFileNameWDetour(HMODULE m, LPWSTR buf, DWORD n) {
+    if (auto p = OriginalOfCopy(m)) {
+        bool truncated = false;
+        DWORD r = reload::CopyModulePath<wchar_t>(*p, buf, n, &truncated);
+        SetLastError(truncated ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS);
+        return r;
+    }
+    return g_moduleFileNameW(m, buf, n);
+}
+
+DWORD WINAPI ModuleFileNameADetour(HMODULE m, LPSTR buf, DWORD n) {
+    if (auto p = OriginalOfCopy(m)) {
+        const UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
+        const int wl = static_cast<int>(p->size());
+        int len = WideCharToMultiByte(cp, 0, p->c_str(), wl, nullptr, 0, nullptr, nullptr);
+        std::string a(len > 0 ? static_cast<std::size_t>(len) : 0, '\0');
+        if (len > 0) WideCharToMultiByte(cp, 0, p->c_str(), wl, a.data(), len, nullptr, nullptr);
+        bool truncated = false;
+        DWORD r = reload::CopyModulePath<char>(a, buf, n, &truncated);
+        SetLastError(truncated ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS);
+        return r;
+    }
+    return g_moduleFileNameA(m, buf, n);
+}
+
+bool InstallModuleFileNameHooks() {
+    HMODULE k = GetModuleHandleW(L"kernelbase.dll");
+    if (!k) k = GetModuleHandleW(L"kernel32.dll");
+    void* w = k ? reinterpret_cast<void*>(GetProcAddress(k, "GetModuleFileNameW")) : nullptr;
+    void* a = k ? reinterpret_cast<void*>(GetProcAddress(k, "GetModuleFileNameA")) : nullptr;
+    if (!w || !a) return false;
+    MH_STATUS st = MH_Initialize();
+    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) return false;
+    void* ow = nullptr;
+    void* oa = nullptr;
+    if (MH_CreateHook(w, reinterpret_cast<void*>(&ModuleFileNameWDetour), &ow) != MH_OK) return false;
+    if (MH_CreateHook(a, reinterpret_cast<void*>(&ModuleFileNameADetour), &oa) != MH_OK) {
+        MH_RemoveHook(w);
+        return false;
+    }
+    g_moduleFileNameW = reinterpret_cast<ModuleFileNameWFn>(ow);
+    g_moduleFileNameA = reinterpret_cast<ModuleFileNameAFn>(oa);
+    if (MH_EnableHook(w) != MH_OK || MH_EnableHook(a) != MH_OK) {
+        MH_RemoveHook(w);
+        MH_RemoveHook(a);
+        return false;
+    }
+    return true;
+}
+
+bool ProcessAlive(std::uint32_t pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return GetLastError() == ERROR_ACCESS_DENIED;  // there, but not ours to open
+    DWORD code = 0;
+    bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+}
+
+// Deletes a copy folder and its files; false while one is still mapped (a module that did not unload).
+bool RemoveCopyFolder(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((dir + L"\\" + fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return RemoveDirectoryW(dir.c_str()) != 0;
+}
+
+// At start: copy folders of processes that are gone (or that carry our pid from an earlier process).
+void SweepCopies() {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((g->shadowRoot + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    int removed = 0, kept = 0;
+    const auto pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !reload::ShouldSweep(fd.cFileName, pid, ProcessAlive)) continue;
+        if (RemoveCopyFolder(g->shadowRoot + L"\\" + fd.cFileName)) ++removed;
+        else ++kept;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (removed || kept) SHVI_LOG("hot reload: %d old copy folder(s) removed, %d still in use", removed, kept);
+}
+
+void SetupHotReload() {
+    const bool file = GetFileAttributesW((g->host.exeDir + L"\\shvi\\hot_reload.on").c_str()) != INVALID_FILE_ATTRIBUTES;
+    char env[8] = {};
+    const bool envOn = GetEnvironmentVariableA("SHVI_HOT_RELOAD", env, sizeof env) == 1 && env[0] == '1';
+    if (!file && !envOn) {
+        SHVI_LOG("hot reload: off (shvi\\hot_reload.on or SHVI_HOT_RELOAD=1 turns it on)");
+        return;
+    }
+    wchar_t tmp[MAX_PATH + 1];
+    DWORD tl = GetTempPathW(MAX_PATH + 1, tmp);
+    if (!tl || tl > MAX_PATH) {
+        SHVI_LOG("hot reload: no temp folder; plugins load in place and cannot be reloaded");
+        return;
+    }
+    std::wstring root(tmp, tl);
+    while (!root.empty() && (root.back() == L'\\' || root.back() == L'/')) root.pop_back();
+    root += L"\\shvi";
+    CreateDirectoryW(root.c_str(), nullptr);
+    g_shadowRoot = root;
+    g_shadowPlugins = g->host.exeDir + L"\\shvi\\plugins";
+    if (!InstallModuleFileNameHooks()) {
+        SHVI_LOG("hot reload: the GetModuleFileName detours failed; plugins load in place and cannot be reloaded");
+        return;
+    }
+    g->shadowRoot = g_shadowRoot;
+    g->pluginsDir = g_shadowPlugins;
+    SweepCopies();
+    AddDllDirectory(g->pluginsDir.c_str());  // a plugin's own DLLs, next to it in shvi\plugins
+    g->hotReload = true;
+    g->generation = 1;
+    SHVI_LOG("hot reload: on; plugins load from copies in %s\\<pid>-<n>; Insert or the console's reload loads them again",
+             Narrow(root).c_str());
+}
+
 void LoadPlugins() {
     std::wstring dir = g->host.exeDir + L"\\shvi\\plugins\\";
+    std::wstring copyDir;
+    if (g->hotReload) {
+        copyDir = g->shadowRoot + L"\\" + reload::ShadowDirName(GetCurrentProcessId(), g->generation);
+        if (!CreateDirectoryW(copyDir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            SHVI_LOG("hot reload: cannot create %s (%lu); plugins load in place", Narrow(copyDir).c_str(), GetLastError());
+            copyDir.clear();
+        }
+    }
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"*.asi").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -416,7 +823,15 @@ void LoadPlugins() {
     }
     do {
         std::wstring path = dir + fd.cFileName;
-        HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        HMODULE m = nullptr;
+        if (!copyDir.empty()) {
+            std::wstring copy = copyDir + L"\\" + fd.cFileName;
+            if (CopyFileW(path.c_str(), copy.c_str(), FALSE))
+                m = LoadLibraryExW(copy.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (!m)
+                SHVI_LOG("plugin %s: not loaded from a copy (%lu); loaded in place", Narrow(fd.cFileName).c_str(), GetLastError());
+        }
+        if (!m) m = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!m) {
             SHVI_LOG("plugin %s: LoadLibrary failed (%lu)", Narrow(fd.cFileName).c_str(), GetLastError());
             continue;
@@ -432,11 +847,130 @@ void LoadPlugins() {
         SHVI_LOG("plugin %s: load returned %d", Narrow(fd.cFileName).c_str(), rc);
         if (rc != SHVI_OK) {
             g->scheduler.RemoveOwner(m);
-            continue;  // kept loaded: it may have started threads; unloading is phase 2 (hot reload)
+            continue;  // kept loaded: it may have started threads
         }
-        g->plugins.push_back(m);
+        g->plugins.push_back({fd.cFileName, m});
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+}
+
+bool GuardedUnload(shvi_plugin_unload_fn fn) {
+    __try {
+        fn();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// End of a tick, every script fiber back in its wait and no plugin code on this stack: each plugin's
+// shvi_plugin_unload runs (game thread, natives allowed), then its scripts, tick, key and present callbacks are
+// removed and the module is freed; the plugins then load again from fresh copies.
+void ReloadPlugins() {
+    if (!g->hotReload) return;
+    std::vector<LoadedPlugin> old = std::move(g->plugins);
+    g->plugins.clear();
+    t_inTickCallback = true;
+    for (auto it = old.rbegin(); it != old.rend(); ++it)
+        if (auto unload = reinterpret_cast<shvi_plugin_unload_fn>(GetProcAddress(it->module, "shvi_plugin_unload")))
+            if (!GuardedUnload(unload)) SHVI_LOG("hot reload: %s: shvi_plugin_unload faulted", Narrow(it->file).c_str());
+    t_inTickCallback = false;
+    std::size_t freed = 0, left = 0;
+    for (auto it = old.rbegin(); it != old.rend(); ++it) {
+        HMODULE m = it->module;
+        std::size_t scripts = g->scheduler.PurgeOwner(m);
+        g->tickCallbacks.RemoveOwner(m);
+        RemovePresentOwner(m);  // waits for a present in flight
+        if (!g->keys.RemoveOwnerAndWait(m)) {
+            SHVI_LOG("hot reload: %s: a key handler is still running; the module stays loaded", Narrow(it->file).c_str());
+            ++left;
+            continue;
+        }
+        FreeLibrary(m);
+        ++freed;
+        SHVI_LOG("hot reload: %s unloaded, %zu script(s) stopped", Narrow(it->file).c_str(), scripts);
+    }
+    const std::uint32_t oldGen = g->generation++;
+    if (!RemoveCopyFolder(g->shadowRoot + L"\\" + reload::ShadowDirName(GetCurrentProcessId(), oldGen)))
+        SHVI_LOG("hot reload: the copies of generation %u are still in use (a plugin thread holds its module); "
+                 "removed at a later start", oldGen);
+    LoadPlugins();
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "plugins reloaded: %zu unloaded, %zu loaded (generation %u)%s", freed, g->plugins.size(),
+                  g->generation, left ? "; some stayed loaded, see shvi.log" : "");
+    SHVI_LOG("hot reload: %s", msg);
+    if (g->console) g->console->Notify(msg);
+}
+
+std::string RequestReload() {
+    if (!g->hotReload)
+        return "hot reload is off: create shvi\\hot_reload.on (or set SHVI_HOT_RELOAD=1) and start the game again";
+    g->reloadRequested = true;
+    return "the plugins reload at the end of this frame";
+}
+
+// ------------------------------------------------------------------ native console, setup
+console::Console::CallStatus ConsoleCall(std::uint64_t hash, const std::uint64_t* cells, std::size_t n, std::uint64_t* ret) {
+    using CS = console::Console::CallStatus;
+    Invoker& inv = *g->invoker;
+    if (g->waitHash && hash == g->waitHash) return CS::Refused;  // it would put the game thread to sleep
+    const std::size_t faults = inv.FaultCount(), unresolved = inv.UnresolvedCount();
+    inv.Begin(hash);
+    for (std::size_t i = 0; i < n; ++i) inv.Push64(cells[i]);
+    const std::uint64_t* r = inv.Call();
+    std::memcpy(ret, r, 4 * sizeof(std::uint64_t));
+    if (inv.FaultCount() != faults) return CS::Fault;
+    if (inv.UnresolvedCount() != unresolved) return CS::NotBound;
+    return inv.LastCallFailed() ? CS::Refused : CS::Ok;
+}
+
+void ConsoleLogLine(const std::string& line) {
+    std::lock_guard lock(g->consoleLogMu);
+    if (!g->consoleLog) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    std::fprintf(g->consoleLog, "[%02u:%02u:%02u.%03u] %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line.c_str());
+    std::fflush(g->consoleLog);
+}
+
+std::string ConsoleTrace(const std::string& args) {
+    static const std::uint64_t kCommand = EngineHash("VI_TRACE_COMMAND");
+    if (!g->invoker->HasMapped(kCommand)) return "the native tracer needs the native table (shvi\\natives\\<build>.json)";
+    auto reply = g->invoker->Invoke<std::uint64_t>(kCommand, args.c_str());
+    return reply ? std::string(reinterpret_cast<const char*>(reply)) : std::string("the tracer did not answer");
+}
+
+// VI_CONSOLE_OPEN / VI_CONSOLE_IS_OPEN: the trainer's Misc > Console row, and any plugin.
+int ConsoleOpenBinding() {
+    if (!g || !g->console || !g->consoleUsable.load()) return 0;
+    g->console->SetOpen(true);
+    return 1;
+}
+bool ConsoleIsOpenBinding() { return g && g->console && g->console->IsOpen(); }
+
+void SetupConsole() {
+    if (GetFileAttributesW((g->host.exeDir + L"\\shvi\\console.off").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        SHVI_LOG("console: off (shvi\\console.off)");
+        return;
+    }
+    console::Console::Env env;
+    if (const NativeTable* t = g->profile->NativeTableInfo()) env.natives = console::SigsFromTable(*t);
+    env.call = &ConsoleCall;
+    env.bound = [](std::uint64_t h) { return g->invoker->HasMapped(h); };
+    env.peek = &console::PeekCString;
+    env.log = &ConsoleLogLine;
+    env.trace = &ConsoleTrace;
+    env.reload = &RequestReload;
+    env.clock = [] { return static_cast<std::uint64_t>(GetTickCount64()); };
+    const std::size_t sigs = env.natives.size();
+    g->console = std::make_unique<console::Console>(std::move(env));
+    g->consoleLog = _wfsopen((g->host.exeDir + L"\\shvi\\console.log").c_str(), L"a", _SH_DENYWR);
+    ConsoleLogLine("--- session start ---");
+    g->runPath = g->host.exeDir + L"\\shvi\\console.run";
+    g->coreBindings.Bind<int()>(EngineHash("VI_CONSOLE_OPEN"), &ConsoleOpenBinding);
+    g->coreBindings.Bind<bool()>(EngineHash("VI_CONSOLE_IS_OPEN"), &ConsoleIsOpenBinding);
+    g->console->Print("FRO native console. help lists the commands; Esc or the key left of 1 closes.");
+    SHVI_LOG("console: ready, %zu native signatures; the key left of 1 opens it (shvi\\console.log)", sigs);
 }
 
 // Everything after the first Resolve: more tries while the code is still packed, then the
@@ -457,9 +991,14 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
     }
 
     GameProfile* prof = core->profile.get();
-    core->invoker = std::make_unique<Invoker>([prof](std::uint64_t h) { return prof->FindTarget(h); },
-                                              prof->VectorFixup());
     Core* raw = core.get();
+    // The core's own names (VI_CONSOLE_*) first, then the profile's.
+    core->invoker = std::make_unique<Invoker>(
+        [raw](std::uint64_t h) {
+            NativeTarget t = raw->coreBindings.Find(h);
+            return t.Valid() ? t : raw->profile->FindTarget(h);
+        },
+        prof->VectorFixup());
     core->invoker->SetGate([raw] { return raw->guard.Allowed(); });
     std::wstring cm = host.exeDir + L"\\shvi\\crossmap\\" + std::to_wstring(prof->Build()) + L".txt";
     if (core->crossmap.LoadFile(cm)) {
@@ -474,6 +1013,8 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
     core->waitHash = prof->WaitNativeHash();
 
     g = core.release();  // lives for the process
+    SetupConsole();
+    SetupHotReload();
     LoadPlugins();
     if (!g->profile->InstallTick(&OnTick)) {
         SHVI_LOG("tick hook failed; staying inert");

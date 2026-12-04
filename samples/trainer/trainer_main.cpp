@@ -34,6 +34,7 @@ std::uint32_t NowMs() {
 
 shvi::ui::InputQueue g_input;
 std::atomic<int> g_forward{0}, g_back{0};
+trainer::Trainer* g_trainer = nullptr;  // ScriptMain's, for shvi_plugin_unload
 
 void OnKey(std::uint32_t vk, int isDown, void* user) {
     if (vk == 'W' || vk == shvi::ui::vk::Numpad9) g_forward = isDown ? 1 : 0;
@@ -209,6 +210,7 @@ struct CommandFile {
 void ScriptMain(void*) {
     using namespace shvi;
     trainer::Trainer t;
+    g_trainer = &t;
     // GTA VI's own settings look. SHVI_TRAINER_LOOK=zrox gives the Z-ROX banner menu in purple,
     // =classic the first look of the trainer.
     const char* lookEnv = std::getenv("SHVI_TRAINER_LOOK");
@@ -421,6 +423,16 @@ void ScriptMain(void*) {
 }
 
 }  // namespace
+
+// Hot reload (docs/CONSOLE.md): the core calls this at the end of a tick, natives allowed, before it drops this
+// plugin's script and frees it. ScriptMain's trainer is still on its fiber's stack then.
+extern "C" SHVI_PLUGIN_EXPORT void shvi_plugin_unload() {
+    if (!g_trainer) return;
+    char b[96];
+    std::snprintf(b, sizeof(b), "trainer: unloading, %d feature(s) switched off", g_trainer->SwitchAllOff());
+    shvi::api()->log(b);
+    g_trainer = nullptr;
+}
 
 extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
     if (!shvi_api_compatible(a)) return SHVI_E_ABI_MISMATCH;

@@ -48,6 +48,7 @@
 #include "games/gta6/vi_cheat_vehicle.h"
 #include "games/gta6/vi_vehicle_items.h"
 #include "games/gta6/vi_combat_hooks.h"
+#include "games/gta6/vi_native_trace.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -628,122 +629,8 @@ bool InstallLinkHook(std::uintptr_t fn) {
     return MH_EnableHook(target) == MH_OK;
 }
 
-// --- native trace: read-only detours on chosen handlers (SHVI_TRACE_NATIVES) ---
-// SHVI_TRACE_NATIVES=NAME,NAME,... detours those handlers and logs each call: the argument cells, the 32 bytes
-// behind any cell that points into readable memory (script structs such as a stat id), and the return cells.
-// The handler always runs unchanged. At most kTraceLines lines per native.
-constexpr int kTraceSlots = 160, kTraceLines = 300, kTraceRangeLines = 40;
-struct TraceSlot {
-    std::string name;
-    rage::ViNativeHandler original = nullptr;
-    std::atomic<int> lines{0};
-    int max = kTraceLines;
-};
-TraceSlot g_trace[kTraceSlots];
-
-bool SehRead32(std::uint64_t p, std::uint8_t* out) {
-    if (p < 0x10000 || p > 0x7FFFFFFFFFFFull) return false;
-    __try {
-        std::memcpy(out, reinterpret_cast<const void*>(p), 32);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-void TraceCall(int slot, rage::ViNativeContext* c, bool after) {
-    TraceSlot& t = g_trace[slot];
-    if (!c || !c->args) return;
-    std::string m = t.name + (after ? " ret" : " (");
-    char b[160];
-    std::uint32_t n = c->argCount < 8 ? c->argCount : 8;
-    if (!after) {
-        for (std::uint32_t i = 0; i < n; ++i) {
-            std::snprintf(b, sizeof(b), "%s0x%llX", i ? ", " : "", static_cast<unsigned long long>(c->args[i]));
-            m += b;
-        }
-        m += ")";
-    } else if (c->ret && c->retCount) {
-        std::snprintf(b, sizeof(b), " 0x%llX", static_cast<unsigned long long>(c->ret[0]));
-        m += b;
-    }
-    for (std::uint32_t i = 0; i < n; ++i) {
-        std::uint8_t d[32];
-        if (!SehRead32(c->args[i], d)) continue;
-        std::snprintf(b, sizeof(b), " | [%u]", i);
-        m += b;
-        for (int k = 0; k < 32; k += 4) {
-            std::uint32_t w;
-            std::memcpy(&w, d + k, 4);
-            std::snprintf(b, sizeof(b), " %08X", w);
-            m += b;
-        }
-    }
-    SHVI_LOG("trace: %s", m.c_str());
-}
-
-template <int I>
-void TraceDetour(rage::ViNativeContext* c) {
-    TraceSlot& t = g_trace[I];
-    bool log = t.lines.fetch_add(1) < t.max;
-    if (log) TraceCall(I, c, false);
-    t.original(c);
-    if (log) TraceCall(I, c, true);
-}
-
-template <int... I>
-constexpr std::array<rage::ViNativeHandler, sizeof...(I)> TraceDetours(std::integer_sequence<int, I...>) {
-    return {&TraceDetour<I>...};
-}
-
-void InstallNativeTrace(const NativeTable& t, std::uintptr_t imageBase, std::size_t imageSize) {
-    char buf[1024], rng[64];
-    DWORD len = GetEnvironmentVariableA("SHVI_TRACE_NATIVES", buf, sizeof(buf));
-    DWORD rlen = GetEnvironmentVariableA("SHVI_TRACE_RVA_RANGE", rng, sizeof(rng));
-    if ((!len || len >= sizeof(buf)) && (!rlen || rlen >= sizeof(rng))) return;
-    if (len >= sizeof(buf)) len = 0;
-    static const auto detours = TraceDetours(std::make_integer_sequence<int, kTraceSlots>{});
-    MH_STATUS st = MH_Initialize();
-    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) return;
-    std::string list(buf, len);
-    // SHVI_TRACE_RVA_RANGE=0xLO-0xHI: every native of the table whose handler lies there, kTraceRangeLines each.
-    if (rlen && rlen < sizeof(rng)) {
-        unsigned long long lo = 0, hi = 0;
-        if (std::sscanf(rng, "%llx-%llx", &lo, &hi) == 2)
-            for (const auto& x : t.natives)
-                if (x.rva >= lo && x.rva <= hi) {
-                    if (!list.empty()) list += ',';
-                    list += x.name;
-                }
-    }
-    int slot = 0;
-    std::size_t pos = 0;
-    while (pos <= list.size() && slot < kTraceSlots) {
-        std::size_t end = list.find(',', pos);
-        std::string name = list.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
-        pos = end == std::string::npos ? list.size() + 1 : end + 1;
-        if (name.empty()) continue;
-        const NativeEntry* e = nullptr;
-        for (const auto& x : t.natives)
-            if (x.name == name) e = &x;
-        if (!e || !e->rva || e->rva >= imageSize) {
-            SHVI_LOG("trace: %s not in the native table", name.c_str());
-            continue;
-        }
-        auto target = reinterpret_cast<void*>(imageBase + e->rva);
-        void* original = nullptr;
-        g_trace[slot].name = name;
-        if (MH_CreateHook(target, reinterpret_cast<void*>(detours[slot]), &original) != MH_OK ||
-            MH_EnableHook(target) != MH_OK) {
-            SHVI_LOG("trace: %s could not be detoured", name.c_str());
-            continue;
-        }
-        g_trace[slot].original = reinterpret_cast<rage::ViNativeHandler>(original);
-        if (pos > len + 1 || !len) g_trace[slot].max = kTraceRangeLines;
-        SHVI_LOG("trace: %s detoured at rva 0x%X", name.c_str(), e->rva);
-        ++slot;
-    }
-}
+// --- native trace: games/gta6/vi_native_trace.h (SHVI_TRACE_NATIVES at start, trace / untrace from the console) ---
+namespace trace = gta6::trace;
 
 std::string ReadSmallFile(const std::wstring& path);
 // --- write watch: a hardware breakpoint on one address (shvi\watch.txt) ---
@@ -1200,7 +1087,10 @@ std::int64_t ScriptCallDetour(void* thread, void* fn, std::uint32_t argc, const 
     // the engine's script scope) was tried in run 16: ordinary natives behave the same there and ped
     // creation still faults in the pooled allocator, so the proven placement stays.
     ++depth;
+    void* outerScript = trace::t_scriptThread;  // the tracer names the script thread a native is called from
+    trace::t_scriptThread = thread;
     std::int64_t r = g_call.original(thread, fn, argc, args, ret, retc);
+    trace::t_scriptThread = outerScript;
     // A plugin's VM call can invoke another script while this thread is servicing
     // the outer tick. Keep its borrowed thread available for subsequent calls.
     if (--depth == 0 && !t_tickThread) {
@@ -1341,6 +1231,12 @@ void TickAfterScriptCall() {
         lastCalls = c;
     }
     gta6::ScopedScriptThread ctx(g_vi.threadMode, g_vi.threadEngine);
+    trace::Tick();  // ends a `trace count` whose time is up
+    // Everything the core and the plugins call during the tick is ours: the tracer leaves it out.
+    struct Ours {
+        Ours() { trace::t_ours = true; }
+        ~Ours() { trace::t_ours = false; }
+    } ours;
     g_vi.tick();
 }
 
@@ -1509,6 +1405,7 @@ public:
     }
 
     NativeTarget FindTarget(std::uint64_t hash) override { return engine_.Find(hash); }
+    const NativeTable* NativeTableInfo() const override { return table_.natives.empty() ? nullptr : &table_; }
 
     // Tick source: detour the script manager's per-frame update (registered with
     // the game skeleton under 0x0B3A5867). Statically derived; per-frame and
@@ -1766,7 +1663,14 @@ private:
             }
         }
         SHVI_LOG("gta6: %s", rep.log.c_str());
-        InstallNativeTrace(t, exe.image.begin, exe.image.size);
+        if (!rep.refused) {
+            // The tracer and the console work from this table (vi_native_trace.h, core/native_console.h).
+            trace::Init(t, exe.image.begin, exe.image.size, host.exeDir + L"\\shvi\\trace.log");
+            trace::InstallFromEnvironment();
+            engine_.Bind<const char*(const char*)>(EngineHash("VI_TRACE_COMMAND"), &trace::CommandBinding);
+            engine_.Bind<const char*()>(EngineHash("VI_TRACE_POLL"), &trace::Poll);
+            table_ = std::move(t);
+        }
         InstallWriteWatch(host.exeDir, exe.image.begin, exe.image.size);
         if (gta6::InstallCheatVehicle(exe.image.begin, exe.image.size))
         {
@@ -1883,6 +1787,7 @@ private:
     std::uintptr_t instances_ = 0;
     bool versionLogged_ = false;
     EngineTable engine_;
+    NativeTable table_;  // the installed table, once it bound for this build (the console's signatures)
 };
 
 class Gta6PcPlaceholder final : public GameProfile {

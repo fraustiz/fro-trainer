@@ -322,9 +322,38 @@ private:
             else DoCheck(*s);
             s->busy = false;
         };
-        if (s_->async) std::thread(job).detach();
-        else job();
+        if (!s_->async) job();
+        else RunDetached(std::move(job));
     }
+#ifdef _WIN32
+    // The job's thread holds a reference to this module (the trainer) until it ends, so a hot reload of the
+    // plugins (docs/CONSOLE.md) that frees the trainer while a check runs leaves its code mapped until then.
+    struct Job {
+        std::function<void()> fn;
+        HMODULE module;
+    };
+    static DWORD WINAPI JobThread(void* p) {
+        auto* j = static_cast<Job*>(p);
+        HMODULE m = j->module;
+        j->fn();
+        delete j;
+        if (m) FreeLibraryAndExitThread(m, 0);
+        return 0;
+    }
+    static void RunDetached(std::function<void()> fn) {
+        auto* j = new Job{std::move(fn), nullptr};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&JobThread), &j->module);
+        if (HANDLE t = CreateThread(nullptr, 0, &JobThread, j, 0, nullptr)) {
+            CloseHandle(t);
+            return;
+        }
+        if (j->module) FreeLibrary(j->module);
+        j->fn();  // no thread: run it here
+        delete j;
+    }
+#else
+    static void RunDetached(std::function<void()> fn) { std::thread(std::move(fn)).detach(); }
+#endif
     static void Fail(Shared& s, const std::string& why) {
         {
             std::lock_guard<std::mutex> lock(s.m);
