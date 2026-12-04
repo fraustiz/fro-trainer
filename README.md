@@ -47,11 +47,23 @@ ajoute le véhicule aux favoris ou l'en retire.
 - **Player** : santé, recherche de la police, capacités, déplacements, apparence, personnages de l'histoire.
   - **Money > Cash** : le liquide de Jason ou de Lucia monte à 20 000 $, le plafond du jeu. À 0 $, le jeu
     supprime l'argent du personnage : retire d'abord un peu au distributeur.
+  - **Money > Cash: add through the game** : ajoute du liquide par une vraie transaction du jeu, sans dépasser
+    20 000 $.
   - **Money > Bank** : choisis ton plafond BuckMe (15 000, 100 000, 500 000 ou 2 000 000 $, le plus bas par
     défaut), puis remplis le compte courant jusqu'à lui. Le niveau se lit dans l'appli BuckMe. Au-dessus du
     plafond, le jeu refuse de payer avec le compte, achats comme retraits.
-- **Weapons** : munitions, collections d'armes, arme en main.
+  - **Progress** : rangs des quatre compétences, niveau du casier judiciaire, points de relation. Ces réglages
+    restent dans la sauvegarde.
+  - **Abilities** : multiplicateurs d'usure et de recharge de l'endurance.
+- **Weapons** : munitions, collections d'armes, arme en main, balles explosives, tuer en un coup, armes
+  autorisées là où le jeu les bloque. La recherche de collection trouve celle qui donne l'arme choisie, ou la
+  plus grande.
 - **Vehicle** (celui où tu es assis) : état, conduite, lumières et portes.
+  - **Condition** : plein de carburant ou de charge, pneus increvables.
+  - **Driving** : kit nitro gardé plein, puissance du moteur x1 à x50.
+  - **Paint** : couleur principale et secondaire.
+  - **Tracker** : liste des pièces de la voiture dans le journal, et **Remove tracker** (appuyer deux fois)
+    pour retirer le traceur, rouge compris. Sauvegarde avant : la voiture reste sans traceur.
   - **Personal vehicle > Replace Jason's personal vehicle** : la voiture où Jason est assis devient sa voiture
     personnelle. Elle remplace la précédente, qui peut quitter le garage. Attends la confirmation avant de
     sauvegarder.
