@@ -1145,7 +1145,7 @@ void TestGta6masterPortsAreMarked() {
     Fixture fx;
     for (const auto& u : trainer::kUnnamedNatives) CHECK(trainer::ConfidenceOf(u.name) == trainer::Conf::Unknown);
     for (const char* id : {"player.attrapply", "player.recordapply", "player.relapply", "player.grantcash", "player.staminamult", "veh.refuel",
-                           "veh.bulletprooftyres", "veh.nitro"}) {
+                           "veh.keepfuel", "veh.bulletprooftyres", "veh.nitro"}) {
         const trainer::Feature* f = fx.t.Find(id);
         CHECK(f && f->available && f->experimental && !f->checked);
     }
@@ -1170,6 +1170,7 @@ void TestGta6masterPortsAreMarked() {
     CHECK(section(C::Player, "player.grantamount") == "Money" && section(C::Player, "player.grantcash") == "Money");
     CHECK(section(C::Player, "player.staminamult") == "Abilities" && section(C::Player, "player.staminause") == "Abilities");
     CHECK(section(C::Vehicle, "veh.refuel") == "Condition" && section(C::Vehicle, "veh.bulletprooftyres") == "Condition");
+    CHECK(section(C::Vehicle, "veh.keepfuel") == "Condition");
     CHECK(section(C::Vehicle, "veh.nitro") == "Driving");
     // the max wanted level (section 9 of gta6master) was already here: it now logs what the game reads back
     g_results[H("GET_MAX_WANTED_LEVEL")] = {4};
@@ -1553,6 +1554,33 @@ void TestVehicleRefuelTyresNitro() {
     fx.Frame();
     CHECK(fx.t.Activate("veh.refuel"));
     CHECK(Last("_0x27AF2B2CB362AC7B")->args == (Args{kVeh.lo, kVeh.hi, F(1.0f)}));
+
+    // keep fuel full: the same call on every interval in a vehicle, logged once for that vehicle, nothing once off
+    auto fuelLogs = [] {
+        int n = 0;
+        for (const auto& l : g_log) n += l.rfind("trainer: keep fuel full: vehicle ", 0) == 0;
+        return n;
+    };
+    const int calls = Count("_0x27AF2B2CB362AC7B");
+    CHECK(fx.t.Set("veh.keepfuel", true));
+    CHECK(Count("_0x27AF2B2CB362AC7B") == calls + 1 && fuelLogs() == 1);
+    CHECK(Last("_0x27AF2B2CB362AC7B")->args == (Args{kVeh.lo, kVeh.hi, F(1.0f)}));
+    fx.Frame(800);
+    CHECK(Count("_0x27AF2B2CB362AC7B") == calls + 2 && fuelLogs() == 1);
+    fx.Frame(100);
+    CHECK(Count("_0x27AF2B2CB362AC7B") == calls + 2);  // not before the interval
+    CHECK(fx.t.Set("veh.keepfuel", false));
+    fx.Frame(800);
+    CHECK(Count("_0x27AF2B2CB362AC7B") == calls + 2);
+    // on again: logged again, and out of a vehicle it waits
+    CHECK(fx.t.Set("veh.keepfuel", true));
+    CHECK(Count("_0x27AF2B2CB362AC7B") == calls + 3 && fuelLogs() == 2);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {0, 0};
+    fx.Frame(800);
+    CHECK(Count("_0x27AF2B2CB362AC7B") == calls + 3);
+    CHECK(fx.t.Set("veh.keepfuel", false));
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
 
     // bulletproof tyres: the vehicle's own setting is read first and put back
     const char* kSet = "SET_VEHICLE_TYRES_CAN_BURST";

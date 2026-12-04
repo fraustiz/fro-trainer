@@ -1204,7 +1204,7 @@ public:
                                      "weapon.cancelcollection", "weapon.givecount", "weapon.give", "weapon.giveall", "weapon.drop",
                                      "weapon.hide", "weapon.keepdrop", "weapon.allowinputs"}},
             {C::Weapons, "Shooting", {"weapon.oneshot", "weapon.explosive"}},
-            {C::Vehicle, "Condition", {"veh.repair", "veh.autorepair", "veh.god", "veh.clean", "veh.refuel", "veh.fixtyres",
+            {C::Vehicle, "Condition", {"veh.repair", "veh.autorepair", "veh.god", "veh.clean", "veh.refuel", "veh.keepfuel", "veh.fixtyres",
                                        "veh.bulletprooftyres", "veh.bursttyres", "veh.extinguish", "veh.explode", "veh.delete"}},
             {C::Vehicle, "Driving", {"veh.engine", "veh.boostspeed", "veh.boost", "veh.nitro", "veh.stop", "veh.power", "veh.maxspeed",
                                      "veh.steerbias", "veh.handbrake", "veh.burnout", "veh.flip", "veh.launch", "veh.nogravity",
@@ -3759,6 +3759,19 @@ private:
                           static_cast<unsigned long long>(c.veh.lo), static_cast<unsigned long long>(c.veh.hi));
             Log(b);
         });
+        // The same call on every interval while the player is in a vehicle; logged once per vehicle.
+        Toggle(C::Vehicle, "veh.keepfuel", "Keep fuel / charge full", {"_0x27AF2B2CB362AC7B"}, Hold::Interval,
+               [this](Ctx& c, Feature& f) {
+                   if (!f.on) { fuelVehicle_ = Ref{}; return; }
+                   if (!c.inVehicle) return;
+                   AU::_0x27AF2B2CB362AC7B(c.veh, 1.0f);
+                   if (Same(fuelVehicle_, c.veh)) return;
+                   fuelVehicle_ = c.veh;
+                   char b[160];
+                   std::snprintf(b, sizeof(b), "trainer: keep fuel full: vehicle %llX:%llX kept at its full fuel or charge",
+                                 static_cast<unsigned long long>(c.veh.lo), static_cast<unsigned long long>(c.veh.hi));
+                   Log(b);
+               });
         Toggle(C::Vehicle, "veh.bulletprooftyres", "Bulletproof tyres", {"SET_VEHICLE_TYRES_CAN_BURST", "GET_VEHICLE_TYRES_CAN_BURST", "DOES_ENTITY_EXIST"},
                Hold::Interval, [this](Ctx& c, Feature& f) { HoldTyres(c, f); });
         // Stepped from Tick (StepNitro): putting the original part back goes on after the switch is off.
@@ -4471,6 +4484,7 @@ private:
     reward::Engine reward_ = reward::RealEngine();
     std::int64_t cashCap_ = cash::kCap;
     TyresHold tyres_;
+    Ref fuelVehicle_{};  // veh.keepfuel: the vehicle last logged
     StaminaHold stamina_;
     NitroRun nitro_;
     vehpart::PartFn vehiclePart_ = vehpart::RealPart();
