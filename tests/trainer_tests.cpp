@@ -29,12 +29,15 @@ std::set<std::uint64_t> g_bound;
 std::map<std::uint64_t, std::vector<std::uint64_t>> g_results;
 std::vector<std::string> g_log;
 std::vector<shvi_entity_ref> g_vehicles, g_peds;
+// Runs when a native is called, before its result is read: for what the game would do (and pointer arguments).
+std::map<std::uint64_t, std::function<void(const std::vector<std::uint64_t>&)>> g_hooks;
 
 std::uint64_t H(const char* n) { return shvi::sdk::EngineHash(n); }
 void Init(std::uint64_t h) { g_hash = h; g_args.clear(); }
 void Push(std::uint64_t v) { g_args.push_back(v); }
 std::uint64_t* CallFn() {
     g_calls.push_back({g_hash, g_args});
+    if (auto hook = g_hooks.find(g_hash); hook != g_hooks.end()) hook->second(g_args);
     std::memset(g_ret, 0, sizeof(g_ret));
     if (auto it = g_results.find(g_hash); it != g_results.end())
         for (std::size_t i = 0; i < it->second.size() && i < 4; ++i) g_ret[i] = it->second[i];
@@ -86,9 +89,12 @@ void Reset(bool bindAll) {
     g_log.clear();
     g_vehicles.clear();
     g_peds.clear();
+    g_hooks.clear();
     g_results[H("PLAYER_PED_ID")] = {kPed.lo, kPed.hi};
-    if (bindAll)
+    if (bindAll) {
         for (const auto& m : trainer::kNativeMeta) g_bound.insert(H(m.name));
+        for (const auto& u : trainer::kUnnamedNatives) g_bound.insert(H(u.name));
+    }
 }
 
 struct Fixture {
@@ -124,6 +130,7 @@ void TestEveryNeedIsANamedNative() {
         CHECK(ids.insert(f.id).second);  // ids are unique
         for (const char* n : f.needs) {
             bool known = trainer::ConfidenceOf(n) != trainer::Conf::Unknown;
+            for (const auto& u : trainer::kUnnamedNatives) known = known || std::strcmp(u.name, n) == 0;  // listed, by hash
             if (!known) std::printf("  feature %s needs unknown native %s\n", f.id.c_str(), n);
             CHECK(known);
         }
@@ -1110,6 +1117,537 @@ void TestStatusLine() {
     CHECK(fx.t.Status().find("X 1.5") != std::string::npos && fx.t.Status().find("36 km/h") != std::string::npos);
 }
 
+// ------------------------------------------------------------------ features ported from gta6master
+using Args = std::vector<std::uint64_t>;
+std::vector<Args> ArgsOf(const char* name) {
+    std::vector<Args> out;
+    for (auto& c : g_calls)
+        if (c.hash == H(name)) out.push_back(c.args);
+    return out;
+}
+bool Logged(const std::string& part) {
+    for (const std::string& l : g_log)
+        if (l.find(part) != std::string::npos) return true;
+    return false;
+}
+std::uint64_t I(std::int64_t v) { return static_cast<std::uint64_t>(v); }  // an int cell, sign-extended as the VM does
+
+// None of them has been seen working in game: all experimental. The ones that change the save say so in their label
+// and footer, and each sits in its menu group.
+void TestGta6masterPortsAreMarked() {
+    Fixture fx;
+    for (const auto& u : trainer::kUnnamedNatives) CHECK(trainer::ConfidenceOf(u.name) == trainer::Conf::Unknown);
+    for (const char* id : {"player.attrapply", "player.recordapply", "player.relapply", "player.grantcash", "player.staminamult", "veh.refuel",
+                           "veh.bulletprooftyres", "veh.nitro"}) {
+        const trainer::Feature* f = fx.t.Find(id);
+        CHECK(f && f->available && f->experimental && !f->checked);
+    }
+    for (const char* id : {"player.attrapply", "player.recordapply", "player.relapply", "player.grantcash"}) {
+        const trainer::Feature* f = fx.t.Find(id);
+        CHECK(f->label.find("(changes the save)") != std::string::npos && fx.t.Hint(*f).find(". Changes the save: ") != std::string::npos);
+    }
+    CHECK(fx.t.Hint(*fx.t.Find("veh.nitro")).find("Fits a real part") != std::string::npos);
+    CHECK(fx.t.Hint(*fx.t.Find("weapon.refill")) == "Experimental: native names are unconfirmed");  // the others' footer as before
+    auto section = [&](trainer::Category cat, const std::string& id) {
+        std::string head;
+        for (const auto& e : fx.t.Ordered(cat)) {
+            if (e.first) head = e.first;
+            if (e.second->id == id) return head;
+        }
+        return std::string("(not listed)");
+    };
+    using C = trainer::Category;
+    for (const char* id : {"player.attrhealth", "player.attrfocus", "player.attrapply", "player.recordlevel", "player.recordapply",
+                           "player.relpoints", "player.relapply"})
+        CHECK(section(C::Player, id) == "Progress");
+    CHECK(section(C::Player, "player.grantamount") == "Money" && section(C::Player, "player.grantcash") == "Money");
+    CHECK(section(C::Player, "player.staminamult") == "Abilities" && section(C::Player, "player.staminause") == "Abilities");
+    CHECK(section(C::Vehicle, "veh.refuel") == "Condition" && section(C::Vehicle, "veh.bulletprooftyres") == "Condition");
+    CHECK(section(C::Vehicle, "veh.nitro") == "Driving");
+    // the max wanted level (section 9 of gta6master) was already here: it now logs what the game reads back
+    g_results[H("GET_MAX_WANTED_LEVEL")] = {4};
+    fx.t.Find("player.maxwanted")->i = 4;
+    CHECK(fx.t.Activate("player.maxwanted"));
+    CHECK(Last("SET_MAX_WANTED_LEVEL")->args == Args{4} && g_log.back() == "trainer: max wanted level 4 set, reads 4");
+    CHECK(Count("VI_RAISE_PLAYER_WANTED_LEVEL") == 0);
+}
+
+void TestAttributes() {
+    Fixture fx;
+    struct Stat {
+        std::uint32_t kind, item, scope;
+        std::int32_t index;
+        std::uint64_t value;
+    };
+    std::vector<Stat> stats;
+    g_hooks[H("STAT_ID_SET_INT")] = [&stats](const Args& a) {
+        Stat s{};
+        std::memcpy(&s, reinterpret_cast<const void*>(a[0]), 16);  // the stat id, read while it exists
+        s.value = a[1];
+        stats.push_back(s);
+    };
+    g_results[H("STAT_ID_SET_INT")] = {1};
+    g_results[H("GET_ATTRIBUTE_RANK")] = {70};
+    // neither Jason nor Lucia: nothing sent
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x12345678};
+    CHECK(fx.t.Activate("player.attrapply"));
+    CHECK(Count("_0xC9441974E6FA0BD7") == 0 && stats.empty() && Logged("playing neither Jason nor Lucia (character 0x12345678)"));
+    // Jason (his "player_jason" hash counts too): each rank and its pair at +30, then its "rank" and "points" stats
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x072B3FF4};
+    fx.t.Find("player.attrhealth")->i = 80;
+    fx.t.Find("player.attrstamina")->i = 60;
+    fx.t.Find("player.attrmelee")->i = 0;
+    fx.t.Find("player.attrfocus")->i = 140;  // kept to 100
+    CHECK(fx.t.Activate("player.attrapply"));
+    const std::uint64_t jason = 0x257E5BAC;
+    const int rank[] = {80, 60, 0, 100};
+    const std::uint32_t items[] = {0x9DCAFF51u, 0xBCE54899u, 0x5370CE85u, 0x3FCF821Au};
+    const auto ranks = ArgsOf("_0xC9441974E6FA0BD7");
+    CHECK(ranks.size() == 8 && stats.size() == 8);
+    for (int a = 0; a < 4 && ranks.size() == 8 && stats.size() == 8; ++a) {
+        CHECK(ranks[2 * a] == (Args{jason, I(a), I(rank[a])}) && ranks[2 * a + 1] == (Args{jason, I(a + 30), I(rank[a])}));
+        for (int k = 0; k < 2; ++k) {
+            const Stat& s = stats[static_cast<std::size_t>(2 * a + k)];
+            CHECK(s.kind == (k ? 0x87F41B44u : 0xE118B47Eu) && s.item == items[a] && s.scope == 0x25350E5Cu && s.index == -1 && s.value == I(rank[a]));
+        }
+    }
+    CHECK(Count("GET_ATTRIBUTE_RANK") == 4 && Last("GET_ATTRIBUTE_RANK")->args == (Args{kPed.lo, kPed.hi, 3}));
+    CHECK(Logged("trainer: attributes of Jason sent: health 80, stamina 60, melee stamina 0, focus 100 (8 ranks, 8 stats taken); "
+                 "GET_ATTRIBUTE_RANK 0..3 reads 70 70 70 70"));
+    CHECK(fx.t.Status() == "Attributes sent for Jason; the log has the read-back.");
+    // Lucia: her key and her stats' scope
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x2FE5AF54};
+    g_calls.clear();
+    stats.clear();
+    CHECK(fx.t.Activate("player.attrapply"));
+    CHECK(ArgsOf("_0xC9441974E6FA0BD7").size() == 8 && ArgsOf("_0xC9441974E6FA0BD7")[0][0] == 0x2FE5AF54u);
+    CHECK(stats.size() == 8 && stats[0].scope == 0xB3634B85u);
+    // a stat refused: nothing more is sent
+    g_results[H("STAT_ID_SET_INT")] = {0};
+    g_calls.clear();
+    stats.clear();
+    CHECK(fx.t.Activate("player.attrapply"));
+    CHECK(Count("_0xC9441974E6FA0BD7") == 2 && stats.size() == 1 && Count("GET_ATTRIBUTE_RANK") == 0);
+    CHECK(Logged("refused rank 80 after 0 stats; stopped") && fx.t.Status() == "Attributes: the game refused a stat; see the log.");
+}
+
+void TestCriminalRecord() {
+    Fixture fx;
+    const std::uint64_t jason = 0x257E5BAC;
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {jason};
+    // The game: values 2, 4, 5, 7 for levels 0..3; an event moves the record one stage up (0xA03E7082) or down.
+    const std::uint64_t values[] = {2, 4, 5, 7};
+    int stage = 0;
+    bool moves = true;
+    auto show = [&] { g_results[H("_0x6FD083FFCF8D1155")] = {values[stage]}; };
+    show();
+    g_hooks[H("_0x708516B9C4A33070")] = [&](const Args& a) {
+        if (!moves) return;
+        stage = std::clamp(stage + (static_cast<std::uint32_t>(a[1]) == 0xA03E7082u ? 1 : -1), 0, 3);
+        show();
+    };
+    auto events = [] { return Count("_0x708516B9C4A33070"); };
+    fx.t.Find("player.recordlevel")->i = 3;
+    CHECK(fx.t.Activate("player.recordapply"));
+    CHECK(events() == 1 && Last("_0x6FD083FFCF8D1155")->args == Args{jason});
+    // the character key, the event (an int: sign-extended as the script VM does), 16 zero bytes
+    CHECK(Last("_0x708516B9C4A33070")->args == (Args{jason, 0xFFFFFFFFA03E7082ull, 0, 0}));
+    CHECK(Last("_0x8E7E5529D775CC9F")->args == Args{jason} && Count("_0xB99BA0E3611EFFBB") == 0);
+    CHECK(fx.t.Activate("player.recordapply"));  // one change at a time
+    CHECK(events() == 1 && fx.t.Status() == "Criminal record: a change is already running.");
+    fx.Frame(1000);
+    CHECK(events() == 1);  // 1.5 s between events
+    fx.Frame(600);
+    CHECK(events() == 2);
+    fx.Frame(1500);
+    CHECK(events() == 3);
+    fx.Frame(1500);
+    CHECK(events() == 3 && fx.t.Status() == "Criminal record of Jason: level 3 confirmed (game value 7) after 3 event(s).");
+    // down: from level 1 with its own event, from higher levels with the other; a transition left in state 3 is cleared first
+    stage = 2;
+    show();
+    g_results[H("_0x8E7E5529D775CC9F")] = {3};
+    fx.t.Find("player.recordlevel")->i = 0;
+    CHECK(fx.t.Activate("player.recordapply"));
+    CHECK(Last("_0x708516B9C4A33070")->args[1] == 0x5BF31C91u && Last("_0xB99BA0E3611EFFBB")->args == (Args{jason, 0}));
+    fx.Frame(1500);
+    CHECK(Last("_0x708516B9C4A33070")->args[1] == 0x6D9937B9u && Count("_0xB99BA0E3611EFFBB") == 2);
+    fx.Frame(1500);
+    CHECK(fx.t.Status() == "Criminal record of Jason: level 0 confirmed (game value 2) after 2 event(s).");
+    g_results.erase(H("_0x8E7E5529D775CC9F"));
+    // the game does not move: six events, then the score for the level asked, a last check, and nothing more
+    moves = false;
+    const int before = events();
+    fx.t.Find("player.recordlevel")->i = 2;
+    CHECK(fx.t.Activate("player.recordapply"));
+    for (int i = 0; i < 5; ++i) fx.Frame(1500);
+    CHECK(events() == before + 6 && Count("_0x4FA3A918D3A62600") == 0);
+    fx.Frame(1500);
+    CHECK(Last("_0x4FA3A918D3A62600")->args == (Args{jason, F(-26.0f)}));
+    fx.Frame(1500);
+    CHECK(fx.t.Status() == "Criminal record of Jason not confirmed: level 2 asked, the game reads 2 (level 0) after 6 event(s) and the score.");
+    fx.Frame(1500);
+    fx.Frame(1500);
+    CHECK(events() == before + 6 && Count("_0x4FA3A918D3A62600") == 1);
+    // never longer than 20 s; a game value outside 2, 4, 5, 7 stops it at once
+    CHECK(fx.t.Activate("player.recordapply"));
+    fx.Frame(21000);
+    CHECK(events() == before + 7 && fx.t.Status().find("not confirmed: level 2 asked") != std::string::npos);
+    g_results[H("_0x6FD083FFCF8D1155")] = {9};
+    CHECK(fx.t.Activate("player.recordapply"));
+    CHECK(events() == before + 7 && fx.t.Status().find("the game reads 9 (level -1) after 0 event(s)") != std::string::npos);
+    // Lucia's record goes by her key
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x2FE5AF54};
+    g_results[H("_0x6FD083FFCF8D1155")] = {2};
+    fx.t.Find("player.recordlevel")->i = 1;
+    CHECK(fx.t.Activate("player.recordapply"));
+    CHECK(Last("_0x6FD083FFCF8D1155")->args == Args{0x2FE5AF54} && Last("_0x708516B9C4A33070")->args[0] == 0x2FE5AF54u);
+    for (int i = 0; i < 8; ++i) fx.Frame(1500);
+}
+
+void TestRelationship() {
+    using trainer::progress::RelationshipGrade;
+    CHECK(RelationshipGrade(0) == 0 && RelationshipGrade(20) == 0 && RelationshipGrade(21) == 1 && RelationshipGrade(60) == 1);
+    CHECK(RelationshipGrade(61) == 2 && RelationshipGrade(85) == 2 && RelationshipGrade(86) == 3 && RelationshipGrade(100) == 3);
+#if defined(_MSC_VER)
+    Fixture fx;
+    alignas(16) std::uint8_t obj[0x200] = {}, other[0x200] = {};
+    auto put32 = [&obj](std::size_t o, std::int32_t v) { std::memcpy(obj + o, &v, 4); };
+    auto get32 = [&obj](std::size_t o) { std::int32_t v; std::memcpy(&v, obj + o, 4); return v; };
+    put32(0x188, 80);  // upper bound
+    put32(0x18C, 30);  // lower bound
+    obj[0x191] = 1;
+    std::uintptr_t where = reinterpret_cast<std::uintptr_t>(obj);
+    fx.t.SetRelationshipObject([&where] { return where; });
+    std::int32_t seenHigh = 0, seenLow = 0;
+    int seenByte = -1, seenGradeByte = -1;
+    g_hooks[H("_0xE511D254B392363D")] = [&](const Args&) { seenHigh = get32(0x188), seenLow = get32(0x18C), seenByte = obj[0x191]; };
+    g_hooks[H("_0x3F29BC097139E9E0")] = [&](const Args&) { seenGradeByte = obj[0x191]; };
+    g_results[H("_0x90E741FD01D39097")] = {F(10.0f)};
+    fx.t.Find("player.relpoints")->i = 10;
+    CHECK(fx.t.Activate("player.relapply"));
+    CHECK(Last("_0xE511D254B392363D")->args == (Args{10, 0}));
+    CHECK(seenHigh == 80 && seenLow == 10 && seenByte == 0);                 // widened to take 10 and opened for the call
+    CHECK(get32(0x188) == 80 && get32(0x18C) == 30 && obj[0x191] == 1);  // then put back
+    CHECK(Logged("bounds 30..80, byte 1; 10 points sent; bounds and byte put back"));
+    fx.Frame(200);
+    CHECK(Count("_0x3F29BC097139E9E0") == 0);  // the grade comes 250 ms later
+    fx.Frame(100);
+    CHECK(Last("_0x3F29BC097139E9E0")->args == Args{0} && seenGradeByte == 0 && obj[0x191] == 1);
+    CHECK(fx.t.Status() == "Relationship: 10 points confirmed (reads 10.0), grade 0 sent.");
+    // 95: the upper bound widened, grade 3; a read-back that does not match is said so
+    g_results[H("_0x90E741FD01D39097")] = {F(80.0f)};
+    fx.t.Find("player.relpoints")->i = 95;
+    CHECK(fx.t.Activate("player.relapply"));
+    CHECK(fx.t.Activate("player.relapply"));  // one at a time
+    CHECK(Count("_0xE511D254B392363D") == 2 && fx.t.Status() == "Relationship: the last change is still being checked.");
+    CHECK(seenHigh == 95 && seenLow == 30 && get32(0x188) == 80);
+    fx.Frame(300);
+    CHECK(Last("_0x3F29BC097139E9E0")->args == Args{3} && fx.t.Status() == "Relationship: 95 points NOT confirmed (reads 80.0), grade 3 sent.");
+    // the object is another one by the time of the grade: not sent
+    CHECK(fx.t.Activate("player.relapply"));
+    where = reinterpret_cast<std::uintptr_t>(other);
+    fx.Frame(300);
+    CHECK(Count("_0x3F29BC097139E9E0") == 2 && fx.t.Status() == "Relationship: the game's relationship object changed; grade not sent.");
+    // no object (another build, or not loaded): nothing sent
+    where = 0;
+    CHECK(fx.t.Activate("player.relapply"));
+    CHECK(Count("_0xE511D254B392363D") == 3 && fx.t.Status().rfind("Relationship: the game's relationship object was not found", 0) == 0);
+#endif
+}
+
+#if defined(_MSC_VER)
+// Jason's carried cash at its simplest, as trainer::cash finds it: the manager, his inventory, its item map with one
+// currency_cash item filed under the container whose slot is his tag.
+struct FakeCarried {
+    struct alignas(16) Mem { std::uint8_t b[0x7800]; };
+    std::vector<Mem> mem = std::vector<Mem>(8);
+    static std::uintptr_t At(Mem& m) { return reinterpret_cast<std::uintptr_t>(m.b); }
+    static void Put32(Mem& m, std::size_t o, std::uint32_t v) { std::memcpy(m.b + o, &v, 4); }
+    static void Put64(Mem& m, std::size_t o, std::uint64_t v) { std::memcpy(m.b + o, &v, 8); }
+    explicit FakeCarried(std::uint32_t amount) {
+        for (auto& m : mem) std::memset(m.b, 0, sizeof(m.b));
+        Mem &mgr = mem[0], &invGroups = mem[1], &inv = mem[2], &items = mem[3], &itemGroups = mem[4], &item = mem[5], &def = mem[6], &box = mem[7];
+        Put32(mgr, 0x77C8, 1), Put64(mgr, 0x77D0, At(invGroups));
+        std::memset(invGroups.b, 0x80, 16);
+        invGroups.b[0] = 0x11;
+        Put32(invGroups, 16, 0xC0000003u), Put64(invGroups, 24, At(inv));
+        Put32(inv, 0x0C, 0xD07C7F8Du), Put64(inv, 0x10, At(items));
+        Put32(items, 0x60, 1), Put64(items, 0x68, At(itemGroups));
+        std::memset(itemGroups.b, 0x80, 16);
+        itemGroups.b[0] = 0x01;
+        Put64(itemGroups, 16 + 16, At(item));
+        Put32(item, 0x18, amount), Put64(item, 0x30, At(box)), Put64(item, 0x38, At(def));
+        Put32(def, 0x08, trainer::HashName32("currency_cash")), Put32(def, 0x10, trainer::HashName32("currency"));
+        Put32(box, 0x40, 0xD07C7F8Du);
+    }
+    std::uintptr_t Manager() { return At(mem[0]); }
+    void Set(std::uint32_t amount) { Put32(mem[5], 0x18, amount); }
+};
+#endif
+
+void TestCashGrant() {
+    Fixture fx;
+    struct Game {
+        std::int64_t balance = 15000;
+        std::vector<std::int64_t> grants;
+        bool refuse = false;
+        std::string problem;
+    };
+    auto game = std::make_shared<Game>();
+    trainer::reward::Engine e;
+    e.problem = [game] { return game->problem; };
+    e.inventory = [] { return std::uintptr_t{0xABC000}; };
+    e.balance = [game](std::uintptr_t inv, std::int64_t& out) {
+        out = game->balance;
+        return inv == 0xABC000;
+    };
+    e.grant = [game](std::uintptr_t, std::int64_t amount, std::uint32_t& transaction) {
+        if (game->refuse) return false;
+        game->grants.push_back(amount);
+        transaction = 0x40u + static_cast<std::uint32_t>(game->grants.size());
+        return true;
+    };
+    fx.t.SetRewardEngine(e);
+    using Grants = std::vector<std::int64_t>;
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x257E5BAC};
+    // the trainer's own read of the carried cash is not there: the game's balance stands for it, and the request
+    // is cut to what keeps it under the 20 000 $ cap
+    fx.t.Find("player.grantamount")->i = 20000;
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(game->grants == Grants{5000});
+    CHECK(Logged("trainer: cash grant for Jason: game balance 15000, carried 15000 (not readable: the balance stands for it), cap 20000, 20000 asked"));
+    CHECK(Logged("trainer: cash grant batch 1: 5000 $ sent (transaction 0x00000041), waiting for the balance to read 20000"));
+    fx.Frame(500);
+    CHECK(game->grants.size() == 1);
+    game->balance = 20000;
+    fx.Frame();
+    CHECK(fx.t.Status() == "Cash: +5000 $ confirmed (balance 15000 -> 20000).");
+    // at the cap: nothing asked
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(game->grants.size() == 1 && fx.t.Status() == "Cash: Jason already carries 20000 $, the cap is 20000 $.");
+    // batches of at most 100 000 $, each sent once the last one shows in the balance (the cap lifted for the test)
+    fx.t.SetCashCap(10000000);
+    game->balance = 0;
+    fx.t.Find("player.grantamount")->i = 250000;
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(fx.t.Activate("player.grantcash"));  // one at a time
+    CHECK(game->grants == (Grants{5000, 100000}) && fx.t.Status() == "Cash: the last grant is still waiting for the game.");
+    fx.Frame();
+    CHECK(game->grants.size() == 2);
+    game->balance = 100000;
+    fx.Frame();
+    CHECK(game->grants == (Grants{5000, 100000, 100000}));
+    game->balance = 200000;
+    fx.Frame();
+    CHECK(game->grants == (Grants{5000, 100000, 100000, 50000}));
+    game->balance = 250000;
+    fx.Frame();
+    CHECK(fx.t.Status() == "Cash: +250000 $ confirmed (balance 0 -> 250000).");
+    // the balance does not read what was asked within 10 s (here something else moved it): stopped, never sent again
+    fx.t.Find("player.grantamount")->i = 1000;
+    CHECK(fx.t.Activate("player.grantcash"));
+    game->balance = 250500;
+    fx.Frame(9000);
+    CHECK(game->grants.size() == 5 && fx.t.Status() != "Cash: not confirmed after 10 s (balance 250500, 251000 expected); not sent again.");
+    fx.Frame(1100);
+    CHECK(fx.t.Status() == "Cash: not confirmed after 10 s (balance 250500, 251000 expected); not sent again.");
+    fx.Frame(20000);
+    CHECK(game->grants.size() == 5);
+    // the character changes while it waits: stopped
+    CHECK(fx.t.Activate("player.grantcash"));
+    g_results[H("PLAYER_PED_ID")] = {0x5555, 0x6666};
+    fx.Frame();
+    CHECK(fx.t.Status() == "Cash: stopped (character or inventory changed); a request already sent may still complete.");
+    g_results[H("PLAYER_PED_ID")] = {kPed.lo, kPed.hi};
+    fx.Frame();
+    // refused by the game: not tried again
+    game->refuse = true;
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(fx.t.Status() == "Cash: the game refused the request; nothing sent again.");
+    fx.Frame(11000);
+    CHECK(game->grants.size() == 6);
+    // a build without these functions, or a character other than Jason and Lucia: nothing asked
+    game->refuse = false;
+    game->problem = "this game build is not supported";
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(fx.t.Status() == "Cash: this game build is not supported.");
+    game->problem.clear();
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x1234};
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(fx.t.Status() == "Cash: play as Jason or Lucia." && game->grants.size() == 6);
+#if defined(_MSC_VER)
+    // the trainer's own read of the carried cash sets the room when it is there: 19 000 $ carried, whatever else the
+    // game's balance counts, so 1 000 $ at most; the carried cash after is said, and so is cash above the cap
+    FakeCarried carried(19000);
+    fx.t.SetCashManager([&carried] { return carried.Manager(); });
+    fx.t.SetCashCap(20000);
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x257E5BAC};
+    game->balance = 48609;
+    fx.t.Find("player.grantamount")->i = 20000;
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(game->grants.back() == 1000 && Logged("game balance 48609, carried 19000, cap 20000, 20000 asked"));
+    game->balance = 49609;
+    carried.Set(20000);
+    fx.Frame();
+    CHECK(fx.t.Status() == "Cash: +1000 $ confirmed (balance 48609 -> 49609), Jason carries 20000 $.");
+    carried.Set(19500);
+    fx.t.Find("player.grantamount")->i = 1000;
+    CHECK(fx.t.Activate("player.grantcash"));
+    CHECK(game->grants.back() == 500);
+    game->balance = 50109;
+    carried.Set(20500);
+    fx.Frame();
+    CHECK(fx.t.Status() == "Cash: +500 $ confirmed (balance 49609 -> 50109), Jason carries 20500 $, above the cap: the game took it.");
+#endif
+}
+
+void TestStaminaMultipliers() {
+    Fixture fx;
+    g_results[H("_GET_PED_MAX_STAMINA")] = {F(0.0f)};  // not loaded yet
+    g_results[H("_GET_STAMINA_DEPLETION_MULTIPLIER")] = {F(1.0f)};
+    g_results[H("_GET_STAMINA_RECHARGE_MULTIPLIER")] = {F(0.8f)};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    fx.t.Find("player.staminause")->f = 0.0f;
+    fx.t.Find("player.staminaregen")->f = 3.0f;
+    CHECK(fx.t.Set("player.staminamult", true));
+    CHECK(Count("_SET_STAMINA_DEPLETION_MULTIPLIER") == 0 && Logged("stamina multipliers: not readable yet"));
+    g_results[H("_GET_PED_MAX_STAMINA")] = {F(100.0f)};
+    fx.Frame(800);
+    CHECK(Last("_SET_STAMINA_DEPLETION_MULTIPLIER")->args == (Args{kPed.lo, kPed.hi, F(0.0f)}));
+    CHECK(Last("_SET_STAMINA_RECHARGE_MULTIPLIER")->args == (Args{kPed.lo, kPed.hi, F(3.0f)}));
+    CHECK(Logged("trainer: stamina multipliers of this ped: use 1.00, recharge 0.80 (max stamina 100.0)"));
+    fx.Frame(800);
+    CHECK(Count("_SET_STAMINA_DEPLETION_MULTIPLIER") == 2 && Count("_SET_STAMINA_RECHARGE_MULTIPLIER") == 2);  // held
+    // a switch to the other character: the first one gets its own back, the new one is read and set
+    const shvi_entity_ref other{0x5555, 0x6666};
+    g_results[H("PLAYER_PED_ID")] = {other.lo, other.hi};
+    g_results[H("_GET_STAMINA_DEPLETION_MULTIPLIER")] = {F(1.5f)};
+    fx.Frame(800);
+    const auto use = ArgsOf("_SET_STAMINA_DEPLETION_MULTIPLIER"), recharge = ArgsOf("_SET_STAMINA_RECHARGE_MULTIPLIER");
+    CHECK(use.size() == 4 && use[2] == (Args{kPed.lo, kPed.hi, F(1.0f)}) && use[3] == (Args{other.lo, other.hi, F(0.0f)}));
+    CHECK(recharge.size() == 4 && recharge[2] == (Args{kPed.lo, kPed.hi, F(0.8f)}));
+    // off: the ped's own values back, then nothing more
+    CHECK(fx.t.Set("player.staminamult", false));
+    CHECK(Last("_SET_STAMINA_DEPLETION_MULTIPLIER")->args == (Args{other.lo, other.hi, F(1.5f)}));
+    CHECK(Last("_SET_STAMINA_RECHARGE_MULTIPLIER")->args == (Args{other.lo, other.hi, F(0.8f)}));
+    const int n = Count("_SET_STAMINA_DEPLETION_MULTIPLIER");
+    fx.Frame(2000);
+    CHECK(Count("_SET_STAMINA_DEPLETION_MULTIPLIER") == n);
+}
+
+void TestVehicleRefuelTyresNitro() {
+    Fixture fx;
+    // refuel: in a vehicle only, to its whole capacity
+    CHECK(fx.t.Activate("veh.refuel"));
+    CHECK(Count("_0x27AF2B2CB362AC7B") == 0 && g_log.back() == "trainer: refuel: get in a vehicle first");
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    fx.Frame();
+    CHECK(fx.t.Activate("veh.refuel"));
+    CHECK(Last("_0x27AF2B2CB362AC7B")->args == (Args{kVeh.lo, kVeh.hi, F(1.0f)}));
+
+    // bulletproof tyres: the vehicle's own setting is read first and put back
+    const char* kSet = "SET_VEHICLE_TYRES_CAN_BURST";
+    g_results[H("GET_VEHICLE_TYRES_CAN_BURST")] = {1};
+    CHECK(fx.t.Set("veh.bulletprooftyres", true));
+    CHECK(Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 0}) && Logged("bulletproof tyres on: could burst 1"));
+    fx.Frame(800);
+    CHECK(Count(kSet) == 2);  // held
+    CHECK(fx.t.Set("veh.bulletprooftyres", false));
+    CHECK(Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 1}));
+    // tyres that could not burst stay that way; leaving the vehicle while on puts its setting back too
+    g_results[H("GET_VEHICLE_TYRES_CAN_BURST")] = {0};
+    CHECK(fx.t.Set("veh.bulletprooftyres", true));
+    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
+    fx.Frame(800);
+    CHECK(Last(kSet)->args == (Args{kVeh.lo, kVeh.hi, 0}) && Logged("bulletproof tyres off: can burst 0 put back"));
+    const int sets = Count(kSet);
+    fx.Frame(800);
+    CHECK(fx.t.Set("veh.bulletprooftyres", false));
+    CHECK(Count(kSet) == sets);  // on foot: nothing held, nothing to put back
+
+    // nitro kit: the boost parts the fake vehicles have fitted
+    std::map<std::uint64_t, std::uint32_t> parts;  // vehicle (low half) -> boost part
+    bool readable = true, fits = true;
+    fx.t.SetVehiclePart([&](const trainer::Ref& v, std::uint32_t category, std::uint32_t& part) {
+        CHECK(category == 0xCF237743u);
+        part = parts[v.lo];
+        return readable;
+    });
+    g_hooks[H("_0xF8D9720AB9633C40")] = [&](const Args& a) {
+        if (fits) parts[a[0]] = static_cast<std::uint32_t>(a[2]);
+    };
+    g_hooks[H("_0xBAF45734DD937C4E")] = [&](const Args& a) {
+        if (fits && parts[a[0]] == static_cast<std::uint32_t>(a[2])) parts[a[0]] = 0;
+    };
+    const char *kFit = "_0xF8D9720AB9633C40", *kRemove = "_0xBAF45734DD937C4E", *kFill = "SET_NEXT_DESIRED_MOVE_STATE";
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    parts[kVeh.lo] = 0x11112222;
+    CHECK(fx.t.Set("veh.nitro", true));
+    CHECK(ArgsOf(kRemove) == (std::vector<Args>{Args{kVeh.lo, kVeh.hi, 0x11112222}}));
+    CHECK(ArgsOf(kFit) == (std::vector<Args>{Args{kVeh.lo, kVeh.hi, 0x587B20F4}}));
+    CHECK(parts[kVeh.lo] == 0x587B20F4u && Last(kFill)->args == (Args{kVeh.lo, kVeh.hi, F(1.0f)}));
+    CHECK(fx.t.Status() == "Nitro kit fitted: kept full while you drive this vehicle.");
+    fx.Frame();
+    fx.Frame();
+    CHECK(Count(kFill) == 3 && Count(kFit) == 1);  // filled every frame, fitted once
+    // off: the kit out and the original part back, confirmed by reading it
+    CHECK(fx.t.Set("veh.nitro", false));
+    CHECK(parts[kVeh.lo] == 0x11112222u && Last(kFit)->args[2] == 0x11112222u);
+    fx.Frame(50);
+    CHECK(!Logged("trainer: nitro kit: part 0x11112222 confirmed back"));
+    fx.Frame(100);
+    CHECK(g_log.back() == "trainer: nitro kit: part 0x11112222 confirmed back");
+    int fills = Count(kFill);
+    fx.Frame();
+    CHECK(Count(kFill) == fills);
+    // leaving the vehicle puts the original back too; the switch stays on for the next vehicle
+    CHECK(fx.t.Set("veh.nitro", true));
+    CHECK(parts[kVeh.lo] == 0x587B20F4u);
+    g_results.erase(H("GET_VEHICLE_PED_IS_USING"));
+    fx.Frame();
+    CHECK(parts[kVeh.lo] == 0x11112222u && Logged("nitro kit off (left or changed vehicle)"));
+    fx.Frame(200);
+    CHECK(g_log.back() == "trainer: nitro kit: part 0x11112222 confirmed back" && fx.t.Find("veh.nitro")->on);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    CHECK(parts[kVeh.lo] == 0x587B20F4u);
+    CHECK(fx.t.Set("veh.nitro", false));
+    fx.Frame(200);
+    // the game does not fit it: switched off after 5 s, the original asked back once, nothing asked again
+    fits = false;
+    const int fitsAsked = Count(kFit);
+    fills = Count(kFill);
+    CHECK(fx.t.Set("veh.nitro", true));
+    CHECK(Count(kFit) == fitsAsked + 1 && Count(kFill) == fills);
+    fx.Frame(3000);
+    CHECK(fx.t.Find("veh.nitro")->on);
+    fx.Frame(2100);
+    CHECK(!fx.t.Find("veh.nitro")->on && fx.t.Status() == "Nitro kit: the part change was not confirmed; switched off. See the log.");
+    CHECK(Count(kFit) == fitsAsked + 2 && Last(kFit)->args[2] == 0x11112222u);
+    fx.Frame(200);
+    CHECK(g_log.back() == "trainer: nitro kit: part 0x11112222 confirmed back");
+    fx.Frame(6000);
+    CHECK(Count(kFit) == fitsAsked + 2 && Count(kFill) == fills);
+    // a vehicle that came with a kit: nothing removed and nothing put back
+    fits = true;
+    parts[kVeh.lo] = 0x587B20F4;
+    const int removes = Count(kRemove), fitted = Count(kFit);
+    CHECK(fx.t.Set("veh.nitro", true));
+    CHECK(Count(kFill) == fills + 1);
+    CHECK(fx.t.Set("veh.nitro", false));
+    CHECK(Count(kRemove) == removes && Count(kFit) == fitted && g_log.back() == "trainer: nitro kit off (switched off): the vehicle came with one, left as it is");
+    // parts that cannot be read (another build): nothing asked
+    readable = false;
+    parts[kVeh.lo] = 0x11112222;
+    CHECK(fx.t.Set("veh.nitro", true));
+    fx.Frame();
+    CHECK(Count(kRemove) == removes && Count(kFit) == fitted && Logged("boost part cannot be read"));
+    CHECK(fx.t.Set("veh.nitro", false));
+}
+
 }  // namespace
 
 // FRO Trainer updates against a fake GitHub: check, install with SHA-256 checks, roll back on a failure.
@@ -1273,6 +1811,13 @@ int main() {
     TestAsyncFeaturesAreBlocked();
     TestSpawnThroughScriptWrappers();
     TestExperimentalVehicleUsesScriptAndPinOnly();
+    TestGta6masterPortsAreMarked();
+    TestAttributes();
+    TestCriminalRecord();
+    TestRelationship();
+    TestCashGrant();
+    TestStaminaMultipliers();
+    TestVehicleRefuelTyresNitro();
     std::printf("trainer tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

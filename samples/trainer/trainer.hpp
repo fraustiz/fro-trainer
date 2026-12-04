@@ -30,11 +30,13 @@
 #endif
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +44,10 @@
 namespace trainer {
 
 namespace A = shvi::nativedb::all;
+// Natives the DB has no name for (kUnnamedNatives) are not in `all`: they sit in _UNNAMED or in the namespace the DB
+// guessed for them.
+namespace AU = shvi::nativedb::_UNNAMED;
+namespace AP = shvi::nativedb::PLAYER;
 using shvi::nativedb::Vec3;
 using Ref = shvi_entity_ref;
 
@@ -82,10 +88,19 @@ inline bool Store32(std::uintptr_t at, std::uint32_t v) {
         return false;
     }
 }
+inline bool Store8(std::uintptr_t at, std::uint8_t v) {
+    __try {
+        *reinterpret_cast<volatile std::uint8_t*>(at) = v;
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
 #else
 inline bool Copy(void*, std::uintptr_t, std::size_t) { return false; }
 inline bool Bump16(std::uintptr_t) { return false; }
 inline bool Store32(std::uintptr_t, std::uint32_t) { return false; }
+inline bool Store8(std::uintptr_t, std::uint8_t) { return false; }
 #endif
 }  // namespace guarded
 
@@ -110,6 +125,29 @@ inline Conf ConfidenceOf(const char* name) {
     }
     return Conf::Unknown;
 }
+// Natives the DB lists without a name (confidence "unnamed"), called by their hash. What each one does comes from
+// gta6master's static analysis of this build (MIT, see NOTICE), not from a reading in this project, and none has been
+// checked in game. The confidence table has no entry for them (ConfidenceOf gives Unknown), so every feature that
+// needs one is experimental.
+struct UnnamedNative {
+    const char* name;
+    const char* meaning;
+};
+inline constexpr UnnamedNative kUnnamedNatives[] = {
+    {"_0xC9441974E6FA0BD7", "set an attribute rank (character key, attribute, rank)"},
+    {"_0x6FD083FFCF8D1155", "criminal record level (character key): 2, 4, 5 or 7"},
+    {"_0x8E7E5529D775CC9F", "criminal record transition state (character key)"},
+    {"_0xB99BA0E3611EFFBB", "clear the criminal record transition (character key, 0)"},
+    {"_0x708516B9C4A33070", "criminal record event (character key, event, 16 zero bytes)"},
+    {"_0x4FA3A918D3A62600", "set the criminal record score (character key, score)"},
+    {"_0xE511D254B392363D", "set the relationship points (points, 0)"},
+    {"_0x3F29BC097139E9E0", "set the relationship grade (0..3)"},
+    {"_0x90E741FD01D39097", "the relationship points"},
+    {"_0x27AF2B2CB362AC7B", "set fuel or charge (vehicle, fraction of capacity)"},
+    {"_0xF8D9720AB9633C40", "fit a vehicle part (vehicle, part)"},
+    {"_0xBAF45734DD937C4E", "remove a vehicle part (vehicle, part)"},
+};
+
 inline const char* ConfName(Conf c) {
     switch (c) {
         case Conf::Verified: return "verified";
@@ -312,6 +350,25 @@ inline std::uintptr_t GameImage(std::uint32_t build) {
 #endif
     return 0;
 }
+
+// The title image when the running build is kBuild, or 0.
+inline std::uintptr_t BuildImage() {
+    std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
+    return build == kBuild ? GameImage(build) : 0;
+}
+// True when image + rva is committed code of that image. Checked before any of the game's own functions is called.
+inline bool Executable(std::uintptr_t image, std::uintptr_t rva) {
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION m{};
+    return image && VirtualQuery(reinterpret_cast<void*>(image + rva), &m, sizeof(m)) && m.State == MEM_COMMIT &&
+           reinterpret_cast<std::uintptr_t>(m.AllocationBase) == image && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+           (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+#else
+    (void)image;
+    (void)rva;
+    return false;
+#endif
+}
 }  // namespace cash
 
 // First-person view: a script camera at the player's eyes that turns with the gameplay camera. The idea is
@@ -505,6 +562,246 @@ inline Engine RealEngine() {
 }
 }  // namespace fpcam
 
+// The namespaces progress, reward and vehpart below are ports of gta6master (MIT, see NOTICE): its natives,
+// game addresses, layouts, constants, order of operations and timing, found by static analysis of the PS5 menu
+// "LeonidaLoader" and found again in this build's image. gta6master compiled them but did not check any of them in
+// game, and neither has this project: every feature built on them is experimental.
+
+// Story progress: attributes, criminal record and relationship.
+namespace progress {
+struct Character {
+    const char* name;
+    std::uint32_t inventory;  // its inventory id (trainer::cash)
+    std::uint32_t key;        // what the progress natives take: joaat("jason") / joaat("lucia")
+    std::uint32_t scope;      // its stats' scope: joaat("charjason") / joaat("charlucia")
+};
+inline constexpr Character kJason{"Jason", cash::kJason, 0x257E5BACu, 0x25350E5Cu};
+inline constexpr Character kLucia{"Lucia", cash::kLucia, 0x2FE5AF54u, 0xB3634B85u};
+// From VI_GET_PLAYER_CHARACTER_HASH. Scripts compare it with "jason" and "lucia"; the personal vehicle feature
+// compares it with "player_jason" (0x072B3FF4). Either spelling is taken.
+inline const Character* CharacterOf(std::uint32_t hash) {
+    if (hash == kJason.key || hash == 0x072B3FF4u) return &kJason;
+    if (hash == kLucia.key || hash == 0xD058819Fu) return &kLucia;  // joaat("player_lucia")
+    return nullptr;
+}
+
+// Attributes: four ranks 0..100. The rank command _0xC9441974E6FA0BD7 sits right after SET_ATTRIBUTE_BASE_RANK in
+// the code and takes the character key where that one takes a ped; it is called for attribute a and for its pair
+// a + kAttributePair. Each attribute also has two stats (kinds "rank" and "points") under the character's scope, set
+// with STAT_ID_SET_INT. The items: joaat of "healthmax", "staminamax", "meleestaminamax", "specialabilitymax".
+inline constexpr std::uint32_t kAttributeItems[] = {0x9DCAFF51u, 0xBCE54899u, 0x5370CE85u, 0x3FCF821Au};
+inline constexpr int kAttributePair = 30;
+inline constexpr std::uint32_t kStatRank = 0xE118B47Eu, kStatPoints = 0x87F41B44u;  // joaat("rank"), joaat("points")
+// What STAT_ID_SET_INT takes the address of.
+struct StatId {
+    std::uint32_t kind, item, scope;
+    std::int32_t index;  // -1
+};
+static_assert(sizeof(StatId) == 16, "a stat id is 16 bytes");
+
+// Criminal record. The level command (_0x6FD083FFCF8D1155) answers a game value: 2, 4, 5, 7 for the menu's 0..3.
+// One event (_0x708516B9C4A33070) moves the record one stage; a transition left in state 3 (_0x8E7E5529D775CC9F)
+// is cleared first (_0xB99BA0E3611EFFBB). At most kRecordSteps events kRecordStepMs apart, then one score write
+// (_0x4FA3A918D3A62600, scores from the PS5 menu's table) and a last check; never longer than kRecordMaxMs.
+inline int RecordLevel(int game) { return game == 2 ? 0 : game == 4 ? 1 : game == 5 ? 2 : game == 7 ? 3 : -1; }
+inline constexpr std::uint32_t kRecordUp = 0xA03E7082u, kRecordDownFrom1 = 0x6D9937B9u, kRecordDown = 0x5BF31C91u;
+inline constexpr float kRecordScores[] = {-85.0f, -56.0f, -26.0f, 0.0f};
+inline constexpr int kRecordSteps = 6;
+inline constexpr std::uint32_t kRecordStepMs = 1500, kRecordMaxMs = 20000;
+
+// Relationship: one value for the story, not per character. gta6master widens the bounds held by the relationship
+// object to take the new points and clears its byte at +0x191 for the one call to the points command
+// (_0xE511D254B392363D), then puts all three back; the grade command (_0x3F29BC097139E9E0) follows
+// kRelationshipGradeMs later, with the byte cleared again, and _0x90E741FD01D39097 reads the points back.
+inline constexpr std::uintptr_t kRelationshipRva = 0xA94B7A8;  // pointer to the object the three commands use
+inline constexpr std::uintptr_t kRelHigh = 0x188, kRelLow = 0x18C, kRelBlocked = 0x191;  // i32, i32, u8
+inline constexpr std::uint32_t kRelationshipGradeMs = 250;
+inline int RelationshipGrade(int points) { return points < 21 ? 0 : points < 61 ? 1 : points < 86 ? 2 : 3; }
+}  // namespace progress
+
+// Cash added through the game's own inventory transaction, the way a pickup adds it (gta6master: build 1794606036).
+// One request per batch of at most kBatch (a float holds every amount up to it exactly); the next batch is sent only
+// once the balance reads exactly what the last one should give, and a run whose balance has not moved that way within
+// kConfirmMs stops without sending anything again. A request already sent is the game's: it may still complete.
+namespace reward {
+inline constexpr std::uintptr_t kInventoryRva = 0x2EDE700;      // void* (): the local player's inventory
+inline constexpr std::uintptr_t kBalanceRva = 0xB1EF00;         // i64 (inventory, currency, item): < 0 on failure
+inline constexpr std::uintptr_t kSubmitRva = 0x1BDFAB0;         // void (inventory, u32* transaction, const Request*, u8 2)
+inline constexpr std::uintptr_t kRequestVtableRva = 0x670ED20;  // the inventory grant request (made at 0x0333C930)
+inline constexpr std::uintptr_t kNoTransactionRva = 0xAB3CD80;  // u32: the id that means "no transaction"
+inline constexpr std::uint32_t kCurrency = 0x7C407083u;         // joaat("currency_cash")
+inline constexpr std::uint32_t kCashItem = 0x96F2DE61u, kRewardEntry = 0x64C35A35u, kReason = 0xE9458527u;  // names not known
+inline constexpr std::uint32_t kPickup = 0xBC9403C8u;           // joaat("pickup"): the request's type
+inline constexpr std::int64_t kBatch = 100000;
+inline constexpr std::uint32_t kConfirmMs = 10000;
+
+struct Reward {
+    std::uint32_t hash;
+    float amount;
+    std::uint32_t flags;
+};
+// The submit function copies both arrays before it queues its own transaction, so this can live on the stack.
+struct Request {
+    std::uintptr_t vtable;
+    std::uint64_t context;
+    std::uint32_t type, flags, reason, reserved;
+    std::uint32_t capacity, count;
+    Reward* rewards;
+    std::uint32_t extraCapacity, extraCount;
+    void* extra;
+};
+static_assert(sizeof(Reward) == 12, "a reward entry is 12 bytes");
+static_assert(sizeof(Request) == 0x40 && offsetof(Request, rewards) == 0x28, "the request is 0x40 bytes");
+
+// What the cash grant needs from the game. Tests replace it.
+struct Engine {
+    std::function<std::string()> problem;                                     // why no grant can be made, or empty
+    std::function<std::uintptr_t()> inventory;                                // the local player's inventory, or 0
+    std::function<bool(std::uintptr_t, std::int64_t&)> balance;               // its cash balance; false if unreadable
+    std::function<bool(std::uintptr_t, std::int64_t, std::uint32_t&)> grant;  // one request; false if refused
+};
+
+#if defined(_MSC_VER)
+inline std::uintptr_t GuardedInventory(std::uintptr_t fn) {
+    __try {
+        return reinterpret_cast<std::uintptr_t (*)()>(fn)();
+    } __except (1) {
+        return 0;
+    }
+}
+inline bool GuardedBalance(std::uintptr_t fn, std::uintptr_t inventory, std::int64_t& out) {
+    __try {
+        out = reinterpret_cast<std::int64_t (*)(std::uintptr_t, std::uint32_t, std::uint32_t)>(fn)(inventory, kCurrency, kCashItem);
+        return out >= 0;
+    } __except (1) {
+        return false;
+    }
+}
+inline bool GuardedSubmit(std::uintptr_t fn, std::uintptr_t inventory, std::uint32_t* transaction, const Request* request) {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint32_t*, const Request*, std::uint8_t)>(fn)(inventory, transaction, request, 2);
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
+#endif
+
+// The game's own functions, in the title image of build cash::kBuild only, each checked to be code of that image
+// (and the request's vtable to point at such code) before anything is called.
+inline Engine RealEngine() {
+    struct Live {
+        bool looked = false;
+        std::uintptr_t image = 0;
+    };
+    auto live = std::make_shared<Live>();
+    auto image = [live]() -> std::uintptr_t {
+        if (!live->looked) {
+            std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
+            if (build == 0) return 0;  // not known yet: look again later
+            live->looked = true;
+            std::uintptr_t img = build == cash::kBuild ? cash::GameImage(build) : 0;
+            std::uint64_t first = 0;  // the vtable's first entry
+            bool ok = img && cash::Executable(img, kInventoryRva) && cash::Executable(img, kBalanceRva) &&
+                      cash::Executable(img, kSubmitRva) && cash::Read(img + kRequestVtableRva, first) && first > img &&
+                      cash::Executable(img, static_cast<std::uintptr_t>(first) - img);
+            live->image = ok ? img : 0;
+        }
+        return live->image;
+    };
+    Engine e;
+    e.problem = [image]() -> std::string {
+        return image() ? std::string() : "this game build is not supported, or its inventory functions are not where they were read";
+    };
+#if defined(_MSC_VER)
+    e.inventory = [image]() -> std::uintptr_t {
+        std::uintptr_t img = image();
+        return img ? GuardedInventory(img + kInventoryRva) : 0;
+    };
+    e.balance = [image](std::uintptr_t inventory, std::int64_t& out) {
+        std::uintptr_t img = image();
+        return img && inventory && GuardedBalance(img + kBalanceRva, inventory, out);
+    };
+    e.grant = [image](std::uintptr_t inventory, std::int64_t amount, std::uint32_t& transaction) {
+        std::uintptr_t img = image();
+        std::uint32_t none = 0;
+        if (!img || !inventory || amount <= 0 || amount > kBatch || !cash::Read(img + kNoTransactionRva, none)) return false;
+        Reward reward{kRewardEntry, static_cast<float>(amount), 0};
+        Request request{img + kRequestVtableRva, 0, kPickup, 0, kReason, 0, 1, 1, &reward, 0, 0, nullptr};
+        transaction = none;  // left as it is by a refusal: never taken for the last batch's id
+        return GuardedSubmit(img + kSubmitRva, inventory, &transaction, &request) && transaction != none;
+    };
+#else
+    e.inventory = [] { return std::uintptr_t{0}; };
+    e.balance = [](std::uintptr_t, std::int64_t&) { return false; };
+    e.grant = [](std::uintptr_t, std::int64_t, std::uint32_t&) { return false; };
+#endif
+    return e;
+}
+}  // namespace reward
+
+// Vehicle parts: which part a vehicle has fitted in a category. The game has no native for it; gta6master calls the
+// engine. The vehicle object comes from the host's entity_ptr (the generic resolver it found by pattern; gta6master
+// uses 0x007BA630, the CDynamicEntity one: the same object for a vehicle), its entity id is at +0x9C.
+namespace vehpart {
+inline constexpr std::uintptr_t kModComponentRva = 0x4E681D0;  // u64 (u32 entity id): the vehicle's mod component, 0 if none
+inline constexpr std::uintptr_t kPartRva = 0x1244DC0;          // void (u32* part, u32 entity id, u32 category)
+inline constexpr std::uint32_t kBoost = 0xCF237743u;           // joaat("boost"): the nitro category
+inline constexpr std::uint32_t kNitroKit = 0x587B20F4u;        // the nitro kit part (name not known)
+
+// The part `vehicle` has fitted in `category`; false when it cannot be read. Tests replace it.
+using PartFn = std::function<bool(const Ref&, std::uint32_t, std::uint32_t&)>;
+
+#if defined(_MSC_VER)
+inline std::uintptr_t GuardedComponent(std::uintptr_t fn, std::uint32_t id) {
+    __try {
+        return reinterpret_cast<std::uintptr_t (*)(std::uint32_t)>(fn)(id);
+    } __except (1) {
+        return 0;
+    }
+}
+inline bool GuardedPart(std::uintptr_t fn, std::uint32_t* part, std::uint32_t id, std::uint32_t category) {
+    __try {
+        reinterpret_cast<void (*)(std::uint32_t*, std::uint32_t, std::uint32_t)>(fn)(part, id, category);
+        return true;
+    } __except (1) {
+        return false;
+    }
+}
+#endif
+
+inline PartFn RealPart() {
+    struct Live {
+        bool looked = false;
+        std::uintptr_t image = 0;
+    };
+    auto live = std::make_shared<Live>();
+    return [live](const Ref& vehicle, std::uint32_t category, std::uint32_t& part) -> bool {
+        if (!live->looked) {
+            std::uint32_t build = shvi::api() && shvi::api()->game_build ? shvi::api()->game_build() : 0;
+            if (build == 0) return false;  // not known yet: look again later
+            live->looked = true;
+            std::uintptr_t img = build == cash::kBuild ? cash::GameImage(build) : 0;
+            live->image = img && cash::Executable(img, kModComponentRva) && cash::Executable(img, kPartRva) ? img : 0;
+        }
+#if defined(_MSC_VER)
+        const std::uintptr_t img = live->image;
+        void* object = img ? shvi::entity_ptr(vehicle) : nullptr;
+        std::uint32_t id = 0;
+        if (!object || !cash::Read(reinterpret_cast<std::uintptr_t>(object) + 0x9C, id) || !GuardedComponent(img + kModComponentRva, id))
+            return false;
+        part = 0;
+        return GuardedPart(img + kPartRva, &part, id, category);
+#else
+        (void)vehicle;
+        (void)category;
+        (void)part;
+        return false;
+#endif
+    };
+}
+}  // namespace vehpart
+
 // "name" or "0xHEX" -> hash (a user list entry)
 inline std::uint64_t ParseHashEntry(const std::string& e) {
     if (e.size() > 2 && e[0] == '0' && (e[1] == 'x' || e[1] == 'X')) return std::strtoull(e.c_str() + 2, nullptr, 16);
@@ -580,6 +877,7 @@ struct Feature {
     bool scriptCall = false;         // goes through a script function (ABI 1.6 script_function_call)
     const char* checked = nullptr;   // confirmed by read-back in the running game (which run, what it showed):
                                      // lifts "experimental" whatever the names' confidence
+    const char* risk = nullptr;      // what it changes for good (the save): the menu's footer says so
     // state
     bool on = false;
     int i = 0, imin = 0, imax = 0, istep = 1;
@@ -655,6 +953,12 @@ public:
     }
     void SetCamEngine(fpcam::Engine e) { cam_ = std::move(e); }
     int FirstPersonCamera() const { return fp_.cam; }
+    // Test seams for the gta6master ports: the game's inventory functions, its relationship object (address, or 0),
+    // the part a vehicle has fitted, and the cap the cash grant keeps carried cash under (cash::kCap).
+    void SetRewardEngine(reward::Engine e) { reward_ = std::move(e); }
+    void SetRelationshipObject(std::function<std::uintptr_t()> f) { relationship_ = std::move(f); }
+    void SetVehiclePart(vehpart::PartFn f) { vehiclePart_ = std::move(f); }
+    void SetCashCap(std::int64_t cap) { cashCap_ = cap; }
 
     Settings settings;
     std::vector<Feature>& Features() { return features_; }
@@ -741,6 +1045,10 @@ public:
         StepRadioLog(now);
         StepSeat(now);
         StepEngineTeleport(now);
+        StepRecord(now);
+        StepRelationship(now);
+        StepCashGrant(now);
+        StepNitro(now);
     }
 
     // SHVI_RADIO_LOG=1: logs the player's radio station and whether they are in a vehicle when either
@@ -816,21 +1124,26 @@ public:
                                    "player.onlyplayerdamage", "player.noragdoll", "player.suicide"}},
             {C::Player, "Wanted level", {"player.clearwanted", "player.neverwanted", "player.setwanted", "player.maxwanted",
                                          "player.wantedoff", "player.ignored", "player.policeignore"}},
-            {C::Player, "Abilities", {"player.stamina", "player.breath", "player.ability", "player.abilitycharge", "player.abilityfull",
-                                      "player.abilityreset", "player.abilityoff", "player.accuracy"}},
+            {C::Player, "Abilities", {"player.stamina", "player.staminause", "player.staminaregen", "player.staminamult", "player.breath",
+                                      "player.ability", "player.abilitycharge", "player.abilityfull", "player.abilityreset",
+                                      "player.abilityoff", "player.accuracy"}},
             {C::Player, "Movement", {"player.moverate", "player.fastrun", "player.autowalk", "player.jump", "player.launch", "player.freeze",
                                      "player.nogravity", "player.entitygravity", "player.nocollision"}},
             {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.sweat", "player.clean", "player.extinguish"}},
             {C::Player, "Story", {"player.bringsecond", "player.stoptasks"}},
-            {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.banklevel", "player.bankfill"}},
+            {C::Player, "Progress", {"player.attrhealth", "player.attrstamina", "player.attrmelee", "player.attrfocus", "player.attrapply",
+                                     "player.recordlevel", "player.recordapply", "player.relpoints", "player.relapply"}},
+            {C::Player, "Money", {"player.cashfill", "player.cashfill.lucia", "player.grantamount", "player.grantcash", "player.banklevel",
+                                  "player.bankfill"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
             {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.givecount", "weapon.give",
                                      "weapon.giveall", "weapon.drop", "weapon.hide", "weapon.keepdrop"}},
-            {C::Vehicle, "Condition", {"veh.repair", "veh.autorepair", "veh.god", "veh.clean", "veh.fixtyres", "veh.bursttyres",
-                                       "veh.extinguish", "veh.explode", "veh.delete"}},
-            {C::Vehicle, "Driving", {"veh.engine", "veh.boostspeed", "veh.boost", "veh.stop", "veh.power", "veh.maxspeed", "veh.steerbias",
-                                     "veh.handbrake", "veh.burnout", "veh.flip", "veh.launch", "veh.nogravity", "veh.seatbelt"}},
+            {C::Vehicle, "Condition", {"veh.repair", "veh.autorepair", "veh.god", "veh.clean", "veh.refuel", "veh.fixtyres",
+                                       "veh.bulletprooftyres", "veh.bursttyres", "veh.extinguish", "veh.explode", "veh.delete"}},
+            {C::Vehicle, "Driving", {"veh.engine", "veh.boostspeed", "veh.boost", "veh.nitro", "veh.stop", "veh.power", "veh.maxspeed",
+                                     "veh.steerbias", "veh.handbrake", "veh.burnout", "veh.flip", "veh.launch", "veh.nogravity",
+                                     "veh.seatbelt"}},
             {C::Vehicle, "Lights and doors", {"veh.lights", "veh.fullbeam", "veh.hazards", "veh.interiorlight", "veh.alarm", "veh.locks",
                                               "veh.opendoors", "veh.closedoors", "veh.breakdoors"}},
             {C::Vehicle, "Personal vehicle", {"veh.jasonpersonal"}},
@@ -897,9 +1210,10 @@ public:
         if (f.blocked && !settings.runBlocked) return std::string("Blocked: ") + f.blocked;
         if (!f.available) return f.missing.empty() ? "Not available in this build" : "Needs " + f.missing;
         if (f.experimental && !settings.allowExperimental) return "Experimental: switched off for this run";
-        if (f.experimental) return std::string("Experimental: ") + (f.guess ? "an argument is assumed" : "native names are unconfirmed");
+        const std::string risk = f.risk ? std::string(". ") + f.risk : std::string();
+        if (f.experimental) return std::string("Experimental: ") + (f.guess ? "an argument is assumed" : "native names are unconfirmed") + risk;
         if (f.id == "veh.jasonpersonal") return "Replacing Jason's vehicle can remove his previous car from the garage.";
-        return {};
+        return f.risk ? f.risk : std::string();
     }
 
     // One page per category plus settings. Call after Refresh(); call again to rebuild labels.
@@ -2028,6 +2342,433 @@ private:
             FinishRegistration("Game refused the personal vehicle swap.");
     }
 
+    // ---------------------------------------------------------------- ported from gta6master (see progress, reward, vehpart)
+    // The story character played now, or nullptr (logged with the hash read).
+    const progress::Character* Played(const char* what) {
+        const auto hash = static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()));
+        const progress::Character* who = progress::CharacterOf(hash);
+        if (!who) {
+            char b[128];
+            std::snprintf(b, sizeof(b), "trainer: %s: playing neither Jason nor Lucia (character 0x%08X)", what, hash);
+            Log(b);
+        }
+        return who;
+    }
+
+    // Attributes: the four ranks and their pairs, then the two stats of each, stopping at the first stat refused.
+    // GET_ATTRIBUTE_RANK reads the ped's ranks back; whether its indices 0..3 are the same four is not known.
+    void ApplyAttributes(const Ctx& c) {
+        const progress::Character* who = Played("attributes");
+        if (!who) { Notify("Attributes: play as Jason or Lucia."); return; }
+        static const char* const kIds[] = {"player.attrhealth", "player.attrstamina", "player.attrmelee", "player.attrfocus"};
+        int rank[4];
+        for (int a = 0; a < 4; ++a) rank[a] = std::clamp(Find(kIds[a])->i, 0, 100);
+        const auto key = static_cast<std::int32_t>(who->key);
+        char b[256];
+        int stats = 0;
+        for (int a = 0; a < 4; ++a) {
+            AU::_0xC9441974E6FA0BD7(key, a, rank[a]);
+            AU::_0xC9441974E6FA0BD7(key, a + progress::kAttributePair, rank[a]);
+            for (std::uint32_t kind : {progress::kStatRank, progress::kStatPoints}) {
+                progress::StatId id{kind, progress::kAttributeItems[a], who->scope, -1};
+                if (A::STAT_ID_SET_INT(shvi_p2u(&id), rank[a])) { ++stats; continue; }
+                std::snprintf(b, sizeof(b), "trainer: attributes of %s: stat 0x%08X/0x%08X refused rank %d after %d stats; stopped",
+                              who->name, kind, progress::kAttributeItems[a], rank[a], stats);
+                Log(b);
+                Notify("Attributes: the game refused a stat; see the log.");
+                return;
+            }
+        }
+        int back[4];
+        for (int a = 0; a < 4; ++a) back[a] = A::GET_ATTRIBUTE_RANK(c.ped, a);
+        std::snprintf(b, sizeof(b),
+                      "trainer: attributes of %s sent: health %d, stamina %d, melee stamina %d, focus %d (8 ranks, %d stats taken); "
+                      "GET_ATTRIBUTE_RANK 0..3 reads %d %d %d %d",
+                      who->name, rank[0], rank[1], rank[2], rank[3], stats, back[0], back[1], back[2], back[3]);
+        Log(b);
+        Notify(std::string("Attributes sent for ") + who->name + "; the log has the read-back.");
+    }
+
+    // Criminal record: one change at a time, stepped from Tick (see progress).
+    struct RecordRun {
+        bool active = false;
+        const progress::Character* who = nullptr;
+        int target = 0, steps = 0;
+        bool scored = false;
+        std::uint32_t started = 0, due = 0;
+    };
+    void StartRecord(int level) {
+        if (record_.active) { Notify("Criminal record: a change is already running."); return; }
+        const progress::Character* who = Played("criminal record");
+        if (!who) { Notify("Criminal record: play as Jason or Lucia."); return; }
+        record_ = RecordRun{true, who, std::clamp(level, 0, 3), 0, false, ctx_.nowMs, ctx_.nowMs};
+        Log(std::string("trainer: criminal record of ") + who->name + ": level " + std::to_string(record_.target) + " asked");
+        StepRecord(ctx_.nowMs);
+    }
+    void StepRecord(std::uint32_t now) {
+        if (!record_.active || static_cast<std::int32_t>(now - record_.due) < 0) return;
+        const progress::Character& who = *record_.who;
+        const int game = AP::_0x6FD083FFCF8D1155(who.key);
+        const int level = progress::RecordLevel(game);
+        char b[220];
+        if (level == record_.target) {
+            record_.active = false;
+            std::snprintf(b, sizeof(b), "Criminal record of %s: level %d confirmed (game value %d) after %d event(s)%s.", who.name, level, game,
+                          record_.steps, record_.scored ? " and the score" : "");
+            Notify(b);
+            return;
+        }
+        if (level < 0 || record_.scored || now - record_.started > progress::kRecordMaxMs) {
+            record_.active = false;
+            std::snprintf(b, sizeof(b), "Criminal record of %s not confirmed: level %d asked, the game reads %d (level %d) after %d event(s)%s.",
+                          who.name, record_.target, game, level, record_.steps, record_.scored ? " and the score" : "");
+            Notify(b);
+            return;
+        }
+        if (record_.steps >= progress::kRecordSteps) {
+            AP::_0x4FA3A918D3A62600(who.key, progress::kRecordScores[record_.target]);
+            record_.scored = true;
+            record_.due = now + progress::kRecordStepMs;
+            std::snprintf(b, sizeof(b), "trainer: criminal record of %s still at level %d after %d events: score %.0f written", who.name, level,
+                          record_.steps, progress::kRecordScores[record_.target]);
+            Log(b);
+            return;
+        }
+        const auto key = static_cast<std::int32_t>(who.key);
+        const int state = AP::_0x8E7E5529D775CC9F(key);
+        if (state == 3) AP::_0xB99BA0E3611EFFBB(key, 0);
+        const std::uint32_t event = level < record_.target ? progress::kRecordUp : game == 4 ? progress::kRecordDownFrom1 : progress::kRecordDown;
+        AU::_0x708516B9C4A33070(key, static_cast<std::int32_t>(event), Ref{});
+        ++record_.steps;
+        record_.due = now + progress::kRecordStepMs;
+        std::snprintf(b, sizeof(b), "trainer: criminal record of %s at level %d (game value %d, transition state %d%s): event %d, 0x%08X", who.name,
+                      level, game, state, state == 3 ? ", cleared" : "", record_.steps, event);
+        Log(b);
+    }
+
+    // Relationship: the points at once, the grade kRelationshipGradeMs later from Tick, then the read-back.
+    struct RelationshipRun {
+        bool pending = false;
+        int points = 0;
+        std::uint32_t due = 0;
+        std::uintptr_t object = 0;
+    };
+    std::uintptr_t RelationshipObject() {
+        if (relationship_) return relationship_();
+        std::uintptr_t image = cash::BuildImage();
+        std::uint64_t object = 0;
+        return image && cash::Read(image + progress::kRelationshipRva, object) ? static_cast<std::uintptr_t>(object) : 0;
+    }
+    void ApplyRelationship(int points) {
+        using namespace progress;
+        if (rel_.pending) { Notify("Relationship: the last change is still being checked."); return; }
+        const std::uintptr_t object = RelationshipObject();
+        std::int32_t high = 0, low = 0;
+        std::uint8_t blocked = 0;
+        if (!object || !cash::Read(object + kRelHigh, high) || !cash::Read(object + kRelLow, low) || !cash::Read(object + kRelBlocked, blocked)) {
+            Notify("Relationship: the game's relationship object was not found (build not supported, or not loaded yet).");
+            return;
+        }
+        points = std::clamp(points, 0, 100);
+        // Opened for the one call, then put back whatever happened (a native that faults is caught by the host).
+        const bool open = guarded::Store32(object + kRelHigh, static_cast<std::uint32_t>(std::max(high, points))) &&
+                          guarded::Store32(object + kRelLow, static_cast<std::uint32_t>(std::min(low, points))) &&
+                          guarded::Store8(object + kRelBlocked, 0);
+        if (open) AP::_0xE511D254B392363D(points, 0);
+        const bool back = guarded::Store32(object + kRelHigh, static_cast<std::uint32_t>(high)) &&
+                          guarded::Store32(object + kRelLow, static_cast<std::uint32_t>(low)) && guarded::Store8(object + kRelBlocked, blocked);
+        char b[200];
+        std::snprintf(b, sizeof(b), "trainer: relationship object 0x%llX: bounds %d..%d, byte %u; %d points %s; bounds and byte %s",
+                      static_cast<unsigned long long>(object), low, high, static_cast<unsigned>(blocked), points, open ? "sent" : "not sent (write refused)",
+                      back ? "put back" : "NOT put back");
+        Log(b);
+        if (!open) { Notify("Relationship: the game's object could not be written; nothing sent."); return; }
+        rel_ = RelationshipRun{true, points, ctx_.nowMs + kRelationshipGradeMs, object};
+    }
+    void StepRelationship(std::uint32_t now) {
+        using namespace progress;
+        if (!rel_.pending || static_cast<std::int32_t>(now - rel_.due) < 0) return;
+        rel_.pending = false;
+        const int grade = RelationshipGrade(rel_.points);
+        std::uint8_t blocked = 0;
+        if (RelationshipObject() != rel_.object || !cash::Read(rel_.object + kRelBlocked, blocked)) {
+            Notify("Relationship: the game's relationship object changed; grade not sent.");
+            return;
+        }
+        const bool open = guarded::Store8(rel_.object + kRelBlocked, 0);
+        if (open) AP::_0x3F29BC097139E9E0(grade);
+        guarded::Store8(rel_.object + kRelBlocked, blocked);
+        const float points = AP::_0x90E741FD01D39097();
+        const bool ok = open && std::isfinite(points) && std::fabs(points - static_cast<float>(rel_.points)) < 0.5f;
+        char b[200];
+        std::snprintf(b, sizeof(b), "Relationship: %d points %s (reads %.1f), grade %d %s.", rel_.points, ok ? "confirmed" : "NOT confirmed",
+                      points, grade, open ? "sent" : "not sent");
+        Notify(b);
+    }
+
+    // Cash added through the game (see reward), never past the cap on cash carried: the room is taken from the
+    // carried cash the trainer reads itself (trainer::cash), or from the game's balance when that is not readable.
+    struct CashGrant {
+        bool active = false;
+        const progress::Character* who = nullptr;
+        Ref ped{};
+        std::uintptr_t inventory = 0;
+        std::int64_t total = 0, remaining = 0, chunk = 0, expected = 0, start = 0;
+        std::uint32_t submitted = 0, transaction = 0;
+        int batches = 0;
+    };
+    std::int64_t CarriedCash(const progress::Character& who) {
+        std::uintptr_t manager = CashManager();
+        std::uintptr_t at = manager ? cash::Carried(manager, who.inventory) : 0;
+        std::uint32_t amount = 0;
+        return at && cash::Read(at, amount) ? static_cast<std::int64_t>(amount) : -1;
+    }
+    void StartCashGrant(std::int64_t amount) {
+        if (grant_.active) { Notify("Cash: the last grant is still waiting for the game."); return; }
+        const progress::Character* who = Played("cash grant");
+        if (!who) { Notify("Cash: play as Jason or Lucia."); return; }
+        const std::string why = reward_.problem ? reward_.problem() : std::string("no inventory functions");
+        if (!why.empty()) { Notify("Cash: " + why + "."); return; }
+        const std::uintptr_t inventory = reward_.inventory();
+        std::int64_t balance = 0;
+        if (!inventory || !reward_.balance(inventory, balance)) { Notify("Cash: the game's inventory is not there yet."); return; }
+        const std::int64_t carried = CarriedCash(*who);
+        const std::int64_t held = carried >= 0 ? carried : balance;
+        char b[220];
+        std::snprintf(b, sizeof(b), "trainer: cash grant for %s: game balance %lld, carried %lld%s, cap %lld, %lld asked", who->name,
+                      static_cast<long long>(balance), static_cast<long long>(held), carried >= 0 ? "" : " (not readable: the balance stands for it)",
+                      static_cast<long long>(cashCap_), static_cast<long long>(amount));
+        Log(b);
+        if (held >= cashCap_) {
+            Notify(std::string("Cash: ") + who->name + " already carries " + std::to_string(held) + " $, the cap is " + std::to_string(cashCap_) + " $.");
+            return;
+        }
+        const std::int64_t total = std::min(amount, cashCap_ - held);
+        if (total <= 0) { Notify("Cash: nothing to add."); return; }
+        grant_ = CashGrant{};
+        grant_.active = true;
+        grant_.who = who;
+        grant_.ped = ctx_.ped;
+        grant_.inventory = inventory;
+        grant_.total = grant_.remaining = total;
+        grant_.start = balance;
+        if (!SubmitCashBatch(ctx_.nowMs)) FinishCashGrant("Cash: the game refused the request; nothing sent again.");
+    }
+    bool SubmitCashBatch(std::uint32_t now) {
+        std::int64_t before = 0;
+        if (!reward_.balance(grant_.inventory, before)) return false;
+        const std::int64_t chunk = std::min(grant_.remaining, reward::kBatch);
+        if (before > std::numeric_limits<std::int64_t>::max() - chunk) return false;
+        grant_.chunk = chunk;
+        grant_.expected = before + chunk;
+        if (!reward_.grant(grant_.inventory, chunk, grant_.transaction)) return false;
+        grant_.remaining -= chunk;
+        grant_.submitted = now;
+        ++grant_.batches;
+        char b[200];
+        std::snprintf(b, sizeof(b), "trainer: cash grant batch %d: %lld $ sent (transaction 0x%08X), waiting for the balance to read %lld",
+                      grant_.batches, static_cast<long long>(chunk), grant_.transaction, static_cast<long long>(grant_.expected));
+        Log(b);
+        return true;
+    }
+    void FinishCashGrant(const std::string& message) {
+        grant_.active = false;
+        Notify(message);
+    }
+    void StepCashGrant(std::uint32_t now) {
+        if (!grant_.active) return;
+        std::int64_t balance = 0;
+        if (!Same(ctx_.ped, grant_.ped) || reward_.inventory() != grant_.inventory || !reward_.balance(grant_.inventory, balance)) {
+            FinishCashGrant("Cash: stopped (character or inventory changed); a request already sent may still complete.");
+            return;
+        }
+        char b[220];
+        if (balance == grant_.expected) {
+            if (grant_.remaining > 0) {
+                if (!SubmitCashBatch(now)) FinishCashGrant("Cash: the game refused a request; nothing sent again.");
+                return;
+            }
+            const std::int64_t carried = CarriedCash(*grant_.who);
+            std::snprintf(b, sizeof(b), "Cash: +%lld $ confirmed (balance %lld -> %lld)", static_cast<long long>(grant_.total),
+                          static_cast<long long>(grant_.start), static_cast<long long>(balance));
+            std::string message = b;
+            if (carried >= 0) message += std::string(", ") + grant_.who->name + " carries " + std::to_string(carried) + " $";
+            if (carried > cashCap_) message += ", above the cap: the game took it";
+            FinishCashGrant(message + ".");
+            return;
+        }
+        if (now - grant_.submitted > reward::kConfirmMs) {
+            std::snprintf(b, sizeof(b), "Cash: not confirmed after 10 s (balance %lld, %lld expected); not sent again.", static_cast<long long>(balance),
+                          static_cast<long long>(grant_.expected));
+            FinishCashGrant(b);
+        }
+    }
+
+    // Bulletproof tyres: the vehicle's own setting is read first and put back when switched off or left.
+    struct TyresHold {
+        bool held = false;
+        Ref vehicle{};
+        bool original = true;
+    };
+    void HoldTyres(const Ctx& c, const Feature& f) {
+        char b[160];
+        if (tyres_.held && (!f.on || !c.inVehicle || !Same(tyres_.vehicle, c.veh))) {
+            if (A::DOES_ENTITY_EXIST(tyres_.vehicle)) {
+                A::SET_VEHICLE_TYRES_CAN_BURST(tyres_.vehicle, tyres_.original);
+                std::snprintf(b, sizeof(b), "trainer: bulletproof tyres off: can burst %d put back, reads %d", tyres_.original ? 1 : 0,
+                              A::GET_VEHICLE_TYRES_CAN_BURST(tyres_.vehicle) ? 1 : 0);
+                Log(b);
+            } else {
+                Log("trainer: bulletproof tyres off: the vehicle is gone");
+            }
+            tyres_ = {};
+        }
+        if (!f.on || !c.inVehicle) return;
+        const bool first = !tyres_.held;
+        if (first) tyres_ = TyresHold{true, c.veh, A::GET_VEHICLE_TYRES_CAN_BURST(c.veh)};
+        A::SET_VEHICLE_TYRES_CAN_BURST(c.veh, false);
+        if (!first) return;
+        std::snprintf(b, sizeof(b), "trainer: bulletproof tyres on: could burst %d, now reads %d", tyres_.original ? 1 : 0,
+                      A::GET_VEHICLE_TYRES_CAN_BURST(c.veh) ? 1 : 0);
+        Log(b);
+    }
+
+    // Stamina multipliers: the ped's own are read once (once its stamina reads as a number above 0) and put back when
+    // switched off, or on the old ped when the player switches character.
+    struct StaminaHold {
+        bool held = false, waiting = false;
+        Ref ped{};
+        float use = 1.0f, recharge = 1.0f;
+        float lastUse = -1.0f, lastRecharge = -1.0f;
+    };
+    void HoldStamina(const Ctx& c, const Feature& f) {
+        char b[200];
+        if (stamina_.held && (!f.on || !Same(stamina_.ped, c.ped))) {
+            if (A::DOES_ENTITY_EXIST(stamina_.ped)) {
+                A::_SET_STAMINA_DEPLETION_MULTIPLIER(stamina_.ped, stamina_.use);
+                A::_SET_STAMINA_RECHARGE_MULTIPLIER(stamina_.ped, stamina_.recharge);
+                std::snprintf(b, sizeof(b), "trainer: stamina multipliers put back: use %.2f, recharge %.2f (read back %.2f, %.2f)", stamina_.use,
+                              stamina_.recharge, A::_GET_STAMINA_DEPLETION_MULTIPLIER(stamina_.ped), A::_GET_STAMINA_RECHARGE_MULTIPLIER(stamina_.ped));
+                Log(b);
+            } else {
+                Log("trainer: stamina multipliers: the ped they were set on is gone");
+            }
+            stamina_ = {};
+        }
+        if (!f.on) { stamina_.waiting = false; return; }
+        if (!stamina_.held) {
+            const float most = A::_GET_PED_MAX_STAMINA(c.ped), use = A::_GET_STAMINA_DEPLETION_MULTIPLIER(c.ped),
+                        recharge = A::_GET_STAMINA_RECHARGE_MULTIPLIER(c.ped);
+            if (!(std::isfinite(most) && most > 0.0f) || !(std::isfinite(use) && use >= 0.0f) || !(std::isfinite(recharge) && recharge >= 0.0f)) {
+                if (!stamina_.waiting) {
+                    std::snprintf(b, sizeof(b), "trainer: stamina multipliers: not readable yet (max stamina %.2f, use %.2f, recharge %.2f); trying again",
+                                  most, use, recharge);
+                    Log(b);
+                }
+                stamina_.waiting = true;
+                return;
+            }
+            stamina_ = StaminaHold{true, false, c.ped, use, recharge};
+            std::snprintf(b, sizeof(b), "trainer: stamina multipliers of this ped: use %.2f, recharge %.2f (max stamina %.1f)", use, recharge, most);
+            Log(b);
+        }
+        const float use = std::clamp(Find("player.staminause")->f, 0.0f, 5.0f), recharge = std::clamp(Find("player.staminaregen")->f, 0.0f, 5.0f);
+        A::_SET_STAMINA_DEPLETION_MULTIPLIER(c.ped, use);
+        A::_SET_STAMINA_RECHARGE_MULTIPLIER(c.ped, recharge);
+        if (use == stamina_.lastUse && recharge == stamina_.lastRecharge) return;
+        stamina_.lastUse = use;
+        stamina_.lastRecharge = recharge;
+        std::snprintf(b, sizeof(b), "trainer: stamina multipliers set: use %.2f, recharge %.2f (read back %.2f, %.2f)", use, recharge,
+                      A::_GET_STAMINA_DEPLETION_MULTIPLIER(c.ped), A::_GET_STAMINA_RECHARGE_MULTIPLIER(c.ped));
+        Log(b);
+    }
+
+    // Nitro kit: fitted once to the vehicle the player is in (the part it had is kept), its tank filled every frame
+    // while fitted, and the original part asked back when switched off, on leaving or changing vehicle. Each part
+    // change is the game's to make: it is checked by reading the part, never asked twice.
+    struct NitroRun {
+        enum Phase { Idle, Installing, Active, Restoring } phase = Idle;
+        Ref vehicle{};
+        std::uint32_t original = 0, since = 0;
+    };
+    void RestoreNitro(const char* why, std::uint32_t now) {
+        if (nitro_.phase == NitroRun::Idle || nitro_.phase == NitroRun::Restoring) return;
+        char b[200];
+        if (!A::DOES_ENTITY_EXIST(nitro_.vehicle) || nitro_.original == vehpart::kNitroKit) {
+            std::snprintf(b, sizeof(b), "trainer: nitro kit off (%s): %s", why,
+                          nitro_.original == vehpart::kNitroKit ? "the vehicle came with one, left as it is" : "the vehicle is gone");
+            Log(b);
+            nitro_ = {};
+            return;
+        }
+        AU::_0xBAF45734DD937C4E(nitro_.vehicle, static_cast<std::int32_t>(vehpart::kNitroKit));
+        if (nitro_.original) AU::_0xF8D9720AB9633C40(nitro_.vehicle, static_cast<std::int32_t>(nitro_.original));
+        nitro_.phase = NitroRun::Restoring;
+        nitro_.since = now;
+        std::snprintf(b, sizeof(b), "trainer: nitro kit off (%s): kit removed, part 0x%08X asked back", why, nitro_.original);
+        Log(b);
+    }
+    void StepNitro(std::uint32_t now) {
+        Feature* f = Find("veh.nitro");
+        const bool wanted = f && f->on && Usable(*f);
+        const Ref veh = ctx_.inVehicle ? ctx_.veh : Ref{};
+        if (!wanted || !Same(nitro_.vehicle, veh)) RestoreNitro(wanted ? "left or changed vehicle" : "switched off", now);
+        char b[200];
+        std::uint32_t part = 0;
+        if (nitro_.phase == NitroRun::Restoring) {
+            if (!A::DOES_ENTITY_EXIST(nitro_.vehicle)) {
+                Log("trainer: nitro kit: the vehicle is gone before its part was confirmed back");
+                nitro_ = {};
+            } else if (now - nitro_.since >= 100 && vehiclePart_(nitro_.vehicle, vehpart::kBoost, part) && part == nitro_.original) {
+                std::snprintf(b, sizeof(b), "trainer: nitro kit: part 0x%08X confirmed back", part);
+                Log(b);
+                nitro_ = {};
+            } else if (now - nitro_.since > 5000) {
+                std::snprintf(b, sizeof(b), "trainer: nitro kit: part 0x%08X not confirmed back after 5 s (reads 0x%08X); not asked again",
+                              nitro_.original, part);
+                Log(b);
+                Notify("Nitro kit: the original part was not confirmed back; see the log.");
+                if (f) f->on = false;
+                nitro_ = {};
+            }
+            return;
+        }
+        if (!wanted || !Valid(veh) || !A::DOES_ENTITY_EXIST(veh)) return;
+        if (nitro_.phase == NitroRun::Idle) {
+            std::uint32_t original = 0;
+            if (!vehiclePart_(veh, vehpart::kBoost, original)) {
+                if (!nitroWarned_) Log("trainer: nitro kit: this vehicle's boost part cannot be read (build not supported?); trying again");
+                nitroWarned_ = true;
+                return;
+            }
+            nitro_ = NitroRun{NitroRun::Installing, veh, original, now};
+            if (original != vehpart::kNitroKit) {
+                if (original) AU::_0xBAF45734DD937C4E(veh, static_cast<std::int32_t>(original));
+                AU::_0xF8D9720AB9633C40(veh, static_cast<std::int32_t>(vehpart::kNitroKit));
+            }
+            std::snprintf(b, sizeof(b), "trainer: nitro kit: the vehicle had boost part 0x%08X; kit 0x%08X %s", original, vehpart::kNitroKit,
+                          original == vehpart::kNitroKit ? "already fitted" : "asked");
+            Log(b);
+        }
+        const bool read = vehiclePart_(veh, vehpart::kBoost, part);
+        if (read && part == vehpart::kNitroKit) {
+            if (nitro_.phase == NitroRun::Installing) {
+                nitro_.phase = NitroRun::Active;
+                Notify("Nitro kit fitted: kept full while you drive this vehicle.");
+            }
+            // 0xF8608BD96BB7A1E7, which the DB calls SET_NEXT_DESIRED_MOVE_STATE (inferred-medium): gta6master traced its
+            // worker (0x04AA0F10) to "nitro tank = capacity * ratio" on the vehicle's engine. 1.0 fills it.
+            A::SET_NEXT_DESIRED_MOVE_STATE(veh, 1.0f);
+        } else if (nitro_.phase == NitroRun::Active || now - nitro_.since > 5000) {
+            std::snprintf(b, sizeof(b), "trainer: nitro kit not confirmed on the vehicle (part %s 0x%08X); switched off, not asked again",
+                          read ? "reads" : "unreadable,", part);
+            Log(b);
+            if (f) f->on = false;
+            RestoreNitro("the kit was not fitted", now);
+            Notify("Nitro kit: the part change was not confirmed; switched off. See the log.");
+        }
+    }
+
     void UpdateStatus() {
         if (!exists_("GET_ENTITY_COORDS")) return;
         Vec3 p = A::GET_ENTITY_COORDS(ctx_.Target(), true);
@@ -2133,6 +2874,36 @@ private:
             if (!guarded::Store32(bank.main, static_cast<std::uint32_t>(before + (limit - bank.total)))) { Log("trainer: bank: write refused"); return; }
             Log("trainer: bank " + std::to_string(bank.total) + " -> " + std::to_string(limit));
         });
+        // Cash through the game's own inventory transaction (reward, from gta6master), up to the cap on cash carried.
+        Int(C::Player, "player.grantamount", "Cash to add through the game ($)", {}, 1000, 1000, 20000, 1000, [](Ctx&, Feature&) {});
+        {
+            Feature& g = Action(C::Player, "player.grantcash", "Cash: add through the game (changes the save)",
+                                {"VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"},
+                                [this](Ctx&, Feature&) { StartCashGrant(Find("player.grantamount")->i); });
+            g.guess = true;  // the request's layout and its reward, reason and item hashes come from static analysis only
+            g.risk = "Changes the save: the cash is added the way a pickup adds it";
+        }
+
+        // Story progress (progress, from gta6master): values first, then the row that sends them for the character played.
+        Int(C::Player, "player.attrhealth", "Attribute: max health rank", {}, 100, 0, 100, 5, [](Ctx&, Feature&) {});
+        Int(C::Player, "player.attrstamina", "Attribute: max stamina rank", {}, 100, 0, 100, 5, [](Ctx&, Feature&) {});
+        Int(C::Player, "player.attrmelee", "Attribute: max melee stamina rank", {}, 100, 0, 100, 5, [](Ctx&, Feature&) {});
+        Int(C::Player, "player.attrfocus", "Attribute: max focus rank", {}, 100, 0, 100, 5, [](Ctx&, Feature&) {});
+        Action(C::Player, "player.attrapply", "Apply attributes (changes the save)",
+               {"_0xC9441974E6FA0BD7", "STAT_ID_SET_INT", "GET_ATTRIBUTE_RANK", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"},
+               [this](Ctx& c, Feature&) { ApplyAttributes(c); })
+            .risk = "Changes the save: the ranks and stats of the character played";
+        Int(C::Player, "player.recordlevel", "Criminal record level (0 to 3)", {}, 0, 0, 3, 1, [](Ctx&, Feature&) {});
+        Action(C::Player, "player.recordapply", "Apply criminal record (changes the save)",
+               {"_0x6FD083FFCF8D1155", "_0x8E7E5529D775CC9F", "_0xB99BA0E3611EFFBB", "_0x708516B9C4A33070", "_0x4FA3A918D3A62600",
+                "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"},
+               [this](Ctx&, Feature&) { StartRecord(Find("player.recordlevel")->i); })
+            .risk = "Changes the save: the criminal record of the character played, one stage every 1.5 s";
+        Int(C::Player, "player.relpoints", "Relationship points (0 to 100)", {}, 50, 0, 100, 5, [](Ctx&, Feature&) {});
+        Action(C::Player, "player.relapply", "Apply relationship (changes the save)",
+               {"_0xE511D254B392363D", "_0x3F29BC097139E9E0", "_0x90E741FD01D39097"},
+               [this](Ctx&, Feature&) { ApplyRelationship(Find("player.relpoints")->i); })
+            .risk = "Changes the save: Jason and Lucia's relationship points and grade";
         // The fog id (the native's Hash) is not known: one candidate per press, the log says which was used.
         ChoiceList(C::World, "world.fowid", "Map reveal: fog id to try", {}, {"0", "current character", "jason", "lucia"},
                    [](Ctx&, Feature&) {});
@@ -2168,7 +2939,11 @@ private:
                 if (f.i > 0) A::VI_RAISE_PLAYER_WANTED_LEVEL(c.ped, f.i);
             });
         Int(C::Player, "player.maxwanted", "Max wanted level", {"SET_MAX_WANTED_LEVEL"}, 5, 0, 6, 1,
-            [](Ctx&, Feature& f) { A::SET_MAX_WANTED_LEVEL(f.i); });
+            [this](Ctx&, Feature& f) {
+                A::SET_MAX_WANTED_LEVEL(f.i);
+                if (exists_("GET_MAX_WANTED_LEVEL"))
+                    Log("trainer: max wanted level " + std::to_string(f.i) + " set, reads " + std::to_string(A::GET_MAX_WANTED_LEVEL()));
+            });
         Toggle(C::Player, "player.wantedoff", "Disable wanted system", {"_SET_DISABLE_PLAYER_WANTED_LEVEL"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::_SET_DISABLE_PLAYER_WANTED_LEVEL(c.ped, f.on); });
         Toggle(C::Player, "player.ignored", "Everyone ignores player", {"SET_EVERYONE_IGNORE_PLAYER"}, Hold::Interval,
@@ -2190,6 +2965,13 @@ private:
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_RESTORE_PED_STAMINA(c.ped, A::_GET_PED_MAX_STAMINA(c.ped));
                });
+        // From gta6master (see NOTICE): how fast stamina goes and comes back, the ped's own values put back after.
+        Float(C::Player, "player.staminause", "Stamina use multiplier", {}, 1.0f, 0.0f, 5.0f, 0.1f, [](Ctx&, Feature&) {});
+        Float(C::Player, "player.staminaregen", "Stamina recharge multiplier", {}, 1.0f, 0.0f, 5.0f, 0.1f, [](Ctx&, Feature&) {});
+        Toggle(C::Player, "player.staminamult", "Apply stamina multipliers",
+               {"_GET_PED_MAX_STAMINA", "_GET_STAMINA_DEPLETION_MULTIPLIER", "_GET_STAMINA_RECHARGE_MULTIPLIER",
+                "_SET_STAMINA_DEPLETION_MULTIPLIER", "_SET_STAMINA_RECHARGE_MULTIPLIER", "DOES_ENTITY_EXIST"},
+               Hold::Interval, [this](Ctx& c, Feature& f) { HoldStamina(c, f); });
         Float(C::Player, "player.moverate", "Move rate", {"SET_PED_MOVE_RATE_OVERRIDE"}, 1.0f, 0.2f, 5.0f, 0.1f,
               [](Ctx& c, Feature& f) { A::SET_PED_MOVE_RATE_OVERRIDE(c.ped, f.f); });
         Toggle(C::Player, "player.fastrun", "Hold move rate", {"SET_PED_MOVE_RATE_OVERRIDE"}, Hold::Frame,
@@ -2494,6 +3276,28 @@ private:
         Action(C::Vehicle, "veh.extinguish", "Put out fire on vehicle", {"STOP_ENTITY_FIRE"}, [](Ctx& c, Feature&) {
             if (c.inVehicle) A::STOP_ENTITY_FIRE(c.veh, false, true);
         });
+        // From gta6master (see NOTICE): the handler (0x04A90D90 -> 0x05929C50 -> 0x05929CE0) sets each of the engine's
+        // resource units to capacity * ratio, fuel and charge alike. No getter is known: nothing is read back.
+        Action(C::Vehicle, "veh.refuel", "Refuel / recharge", {"_0x27AF2B2CB362AC7B"}, [](Ctx& c, Feature&) {
+            if (!c.inVehicle) { Log("trainer: refuel: get in a vehicle first"); return; }
+            AU::_0x27AF2B2CB362AC7B(c.veh, 1.0f);
+            char b[160];
+            std::snprintf(b, sizeof(b), "trainer: refuel: vehicle %llX:%llX set to its full fuel or charge (no getter to read it back)",
+                          static_cast<unsigned long long>(c.veh.lo), static_cast<unsigned long long>(c.veh.hi));
+            Log(b);
+        });
+        Toggle(C::Vehicle, "veh.bulletprooftyres", "Bulletproof tyres", {"SET_VEHICLE_TYRES_CAN_BURST", "GET_VEHICLE_TYRES_CAN_BURST", "DOES_ENTITY_EXIST"},
+               Hold::Interval, [this](Ctx& c, Feature& f) { HoldTyres(c, f); });
+        // Stepped from Tick (StepNitro): putting the original part back goes on after the switch is off.
+        Toggle(C::Vehicle, "veh.nitro", "Nitro kit, kept full (fits a part)",
+               {"_0xF8D9720AB9633C40", "_0xBAF45734DD937C4E", "SET_NEXT_DESIRED_MOVE_STATE", "DOES_ENTITY_EXIST"}, Hold::None,
+               [this](Ctx& c, Feature& f) {
+                   if (!f.on) { RestoreNitro("switched off", c.nowMs); return; }
+                   nitroWarned_ = false;
+                   if (!c.inVehicle) Notify("Nitro kit: waiting for you to get in a vehicle.");
+                   StepNitro(c.nowMs);
+               })
+            .risk = "Fits a real part: if the game saves the vehicle meanwhile, the kit can stay. Off puts the original back";
 
         // ============================================================ SPAWN
         // Creation is asynchronous in GTA VI (docs/NATIVEDB.md, section 7): the natives return a task, and
@@ -3183,6 +3987,17 @@ private:
     std::uint32_t registrationStart_ = 0, registrationChecked_ = 0, registrationSerial_ = 0;
     std::uint32_t registrationGrant_ = 0, registrationPrevious_ = 0;
     bool registrationSent_ = false, registrationFinalized_ = false;
+    RecordRun record_;
+    RelationshipRun rel_;
+    std::function<std::uintptr_t()> relationship_;
+    CashGrant grant_;
+    reward::Engine reward_ = reward::RealEngine();
+    std::int64_t cashCap_ = cash::kCap;
+    TyresHold tyres_;
+    StaminaHold stamina_;
+    NitroRun nitro_;
+    vehpart::PartFn vehiclePart_ = vehpart::RealPart();
+    bool nitroWarned_ = false;
     std::uint32_t lastTick_ = 0;
     float noclipInput_ = 0.0f;
     bool haveCore_ = false;
