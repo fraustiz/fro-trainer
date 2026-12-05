@@ -472,6 +472,20 @@ inline constexpr std::uint32_t kRelationshipGradeMs = 250;
 inline int RelationshipGrade(int points) { return points < 21 ? 0 : points < 61 ? 1 : points < 86 ? 2 : 3; }
 }  // namespace progress
 
+// Whose personal vehicle "Replace ...'s personal vehicle" changes. The main story's vehicle service names each
+// character by its "player_" key; the core finds that character's service and reads its garage items.
+struct PersonalOwner {
+    const char* name;
+    std::uint32_t key;         // joaat("player_jason") / joaat("player_lucia"): the service's key
+    std::uint32_t shortKey;    // joaat("jason") / joaat("lucia"): VI_GET_PLAYER_CHARACTER_HASH may give either
+    const char* service;       // engine name: the character's vehicle service (1 while waiting for the story thread)
+    const char* itemSerial;    // engine name: the serial of one of the character's garage items
+};
+inline constexpr PersonalOwner kJasonVehicle{"Jason", 0x072B3FF4u, 0x257E5BACu, "VI_GET_JASON_VEHICLE_SERVICE",
+                                             "VI_GET_JASON_VEHICLE_ITEM_SERIAL"};
+inline constexpr PersonalOwner kLuciaVehicle{"Lucia", 0xD058819Fu, 0x2FE5AF54u, "VI_GET_LUCIA_VEHICLE_SERVICE",
+                                             "VI_GET_LUCIA_VEHICLE_ITEM_SERIAL"};
+
 // Cash added through the game's own inventory transaction, the way a pickup adds it (gta6master: build 1794606036).
 // One request per batch of at most kBatch (a float holds every amount up to it exactly); the next batch is sent only
 // once the balance reads exactly what the last one should give, and a run whose balance has not moved that way within
@@ -1022,7 +1036,7 @@ public:
                                               "veh.opendoors", "veh.closedoors", "veh.breakdoors"}},
             {C::Vehicle, "Paint", {"veh.paintprimary", "veh.paintsecondary", "veh.paint"}},
             {C::Vehicle, "Tracker", {"veh.trackerlist", "veh.removetracker"}},
-            {C::Vehicle, "Personal vehicle", {"veh.jasonpersonal"}},
+            {C::Vehicle, "Personal vehicle", {"veh.jasonpersonal", "veh.luciapersonal"}},
             {C::Spawn, "Story characters", {"spawn.character", "spawn.charspawn", "spawn.charlist", "spawn.charinfo", "spawn.charbring",
                                             "spawn.chardespawn"}},
             {C::Spawn, "Models", {"spawn.model", "spawn.distance", "spawn.vehicle", "spawn.vehiclecopy", "spawn.collectvehicles", "spawn.ped", "spawn.pedcopy",
@@ -1085,6 +1099,7 @@ public:
     // What a feature can change for good (the save): shown even when the feature is experimental.
     static const char* RiskNote(const Feature& f) {
         if (f.id == "veh.jasonpersonal") return "Replacing Jason's vehicle can remove his previous car from the garage.";
+        if (f.id == "veh.luciapersonal") return "Replacing Lucia's vehicle can remove her previous car from the garage.";
         if (f.id == "veh.removetracker") return "Changes the car for good: a car you keep is saved without its tracker. Back up your save first.";
         if (f.id == "veh.paint") return "Writes the car's colours directly; the next save may keep them. Back up your save first.";
         return nullptr;
@@ -2293,29 +2308,48 @@ private:
         PinWatchedTask();
     }
 
-    void FinishRegistration(const char* message) {
+    void FinishRegistration(const std::string& message) {
         registrationVehicle_ = {};
         Notify(message);
     }
 
-    std::uint32_t GarageItemSerial(std::uint64_t inventory, const std::uint64_t* guid) {
+    static bool Playing(const PersonalOwner& who) {
+        const auto hash = static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()));
+        return hash == who.key || hash == who.shortKey;
+    }
+
+    void StartRegistration(const Ctx& c, const PersonalOwner& who) {
+        const std::string name = who.name;
+        if (!c.inVehicle) { Notify("Enter the vehicle you want to register as " + name + "."); return; }
+        if (Valid(registrationVehicle_)) return;
+        registrationOwner_ = &who;
+        registrationVehicle_ = c.veh;
+        registrationStart_ = c.nowMs;
+        registrationSerial_ = 0;
+        registrationSent_ = false;
+        registrationFinalized_ = false;
+        Notify("Checking " + name + "'s personal vehicle...");
+        StepRegistration();
+    }
+
+    std::uint32_t GarageItemSerial(const PersonalOwner& who, std::uint64_t inventory, const std::uint64_t* guid) {
         if (!guid[0] && !guid[1]) return 0;
         std::uint64_t item = 0, valid = 0, detail = 0;
         const std::uint64_t lookup[]{inventory, guid[0], guid[1], reinterpret_cast<std::uint64_t>(&item)};
         if (callScript_(0x08D17348u, 0x6F19F, lookup, 4, &valid, 1) != SHVI_OK ||
             !static_cast<std::uint32_t>(valid) || !item) return 0;
         if (callScript_(0x08D17348u, 0x2756B9, &item, 1, &detail, 1) != SHVI_OK || !detail) return 0;
-        return shvi::invoke<std::uint32_t>(shvi::sdk::EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), detail);
+        return shvi::invoke<std::uint32_t>(shvi::sdk::EngineHash(who.itemSerial), detail);
     }
 
-    bool EquippedVehicleSerial(std::uint64_t manager, std::uint64_t (&guid)[2], std::uint32_t& serial) {
-        constexpr std::uint32_t playerJason = 0x072B3FF4u;
+    bool EquippedVehicleSerial(const PersonalOwner& who, std::uint64_t manager, std::uint64_t (&guid)[2],
+                               std::uint32_t& serial) {
         alignas(16) std::uint64_t inventory = 0, ready = 0;
-        const std::uint64_t lookup[]{manager, playerJason, reinterpret_cast<std::uint64_t>(&inventory), 0};
+        const std::uint64_t lookup[]{manager, who.key, reinterpret_cast<std::uint64_t>(&inventory), 0};
         if (callScript_(0x0E8E47D1u, 0x4C5B7, lookup, 4, &ready, 1) != SHVI_OK ||
             !static_cast<std::uint32_t>(ready) || !inventory) return false;
         if (callScript_(0x08D17348u, 0x6E0BD, &inventory, 1, guid, 2) != SHVI_OK) return false;
-        serial = GarageItemSerial(inventory, guid);
+        serial = GarageItemSerial(who, inventory, guid);
         if (serial) return true;
         // After loading a save the cached GUID can still reference a demoted car.
         // Walk the same owned-item list the game uses when updating vehicle equipment.
@@ -2327,7 +2361,7 @@ private:
             std::uint64_t row[8]{};
             const std::uint64_t index[]{list, i};
             if (callScript_(0xB6CB0CEBu, 0x810A2, index, 2, row, 8) != SHVI_OK) return false;
-            serial = GarageItemSerial(inventory, row);
+            serial = GarageItemSerial(who, inventory, row);
             if (serial) {
                 guid[0] = row[0];
                 guid[1] = row[1];
@@ -2338,10 +2372,10 @@ private:
     }
 
     void StepRegistration() {
-        constexpr std::uint32_t playerJason = 0x072B3FF4u;
-        if (!registrationSent_ && (!Same(ctx_.veh, registrationVehicle_) ||
-            A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()) != playerJason)) {
-            FinishRegistration("Stay in the selected vehicle as Jason.");
+        const PersonalOwner& who = *registrationOwner_;
+        const std::string name = who.name;
+        if (!registrationSent_ && (!Same(ctx_.veh, registrationVehicle_) || !Playing(who))) {
+            FinishRegistration("Stay in the selected vehicle as " + name + ".");
             return;
         }
         if (ctx_.nowMs - registrationStart_ >= 10000) {
@@ -2350,10 +2384,11 @@ private:
             return;
         }
         if (registrationSent_ && ctx_.nowMs - registrationChecked_ < 200) return;
-        const auto manager = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_GET_JASON_VEHICLE_SERVICE"));
+        const auto manager = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash(who.service));
         if (manager == 1) return;  // Wait for the main story VM.
         if (!manager) {
-            if (!registrationSent_) FinishRegistration("Story vehicle service is unavailable.");
+            // The core logs where it looked ("story vehicle service for ...").
+            if (!registrationSent_) FinishRegistration("Story vehicle service is unavailable for " + name + " (see shvi.log).");
             return;
         }
         registrationChecked_ = ctx_.nowMs;
@@ -2362,22 +2397,22 @@ private:
             registrationSerial_ = static_cast<std::uint32_t>(A::DECOR_GET_INT(registrationVehicle_, 0x45EEBD7D));
         std::uint32_t equipped = 0;
         alignas(16) std::uint64_t guid[2]{};
-        if (!EquippedVehicleSerial(manager, guid, equipped)) {
-            if (!registrationSent_) FinishRegistration("Could not read Jason's equipped vehicle.");
+        if (!EquippedVehicleSerial(who, manager, guid, equipped)) {
+            if (!registrationSent_) FinishRegistration("Could not read " + name + "'s equipped vehicle.");
             return;
         }
-        const std::uint64_t lookup[]{manager, playerJason};
+        const std::uint64_t lookup[]{manager, who.key};
         std::uint64_t result = 0;
         if (callScript_(0x0E8E47D1u, 0x2373F9, lookup, 2, &result, 1) != SHVI_OK) {
-            if (!registrationSent_) FinishRegistration("Could not read Jason's personal vehicle.");
+            if (!registrationSent_) FinishRegistration("Could not read " + name + "'s personal vehicle.");
             return;
         }
         const auto tracked = static_cast<std::uint32_t>(result);
         if (!registrationSent_) registrationPrevious_ = tracked;
         if (registrationSerial_ && registrationSerial_ != UINT32_MAX && registrationSerial_ == equipped) {
             if (tracked == equipped) {
-                FinishRegistration(registrationSent_ ? "Jason's personal vehicle is now this vehicle."
-                                                     : "This is already Jason's personal vehicle.");
+                FinishRegistration(registrationSent_ ? name + "'s personal vehicle is now this vehicle."
+                                                     : "This is already " + name + "'s personal vehicle.");
                 return;
             }
             if (registrationFinalized_ || (registrationSent_ && ctx_.nowMs - registrationGrant_ < 1000)) return;
@@ -2385,10 +2420,10 @@ private:
             // Resume that callback with the actual equipped GUID, once, while
             // the same vehicle and original personal slot can still be verified.
             if (tracked && tracked != UINT32_MAX && tracked != registrationPrevious_) {
-                FinishRegistration("Jason's personal vehicle changed during registration.");
+                FinishRegistration(name + "'s personal vehicle changed during registration.");
                 return;
             }
-            if (A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()) != playerJason ||
+            if (!Playing(who) ||
                 !A::DOES_ENTITY_EXIST(registrationVehicle_) ||
                 static_cast<std::uint32_t>(A::DECOR_GET_INT(registrationVehicle_, 0x45EEBD7D)) != equipped) return;
             const auto previous = tracked == UINT32_MAX ? 0u : tracked;
@@ -3502,22 +3537,19 @@ private:
         ChoiceList(C::Vehicle, "veh.paintsecondary", "Secondary colour", {"VI_VEHICLE_SET_PAINT"}, PaintOptions(), [](Ctx&, Feature&) {});
         Action(C::Vehicle, "veh.paint", "Apply paint", {"VI_VEHICLE_GET_PAINT", "VI_VEHICLE_SET_PAINT"},
                [this](Ctx& c, Feature&) { ApplyPaint(c); });
-        auto& registration = Action(C::Vehicle, "veh.jasonpersonal", "Replace Jason's personal vehicle",
-               {"GET_VEHICLE_PED_IS_USING", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX",
-                "DECOR_GET_INT", "DOES_ENTITY_EXIST",
-                "VI_GET_JASON_VEHICLE_ITEM_SERIAL", "VI_GET_JASON_VEHICLE_SERVICE"}, [this](Ctx& c, Feature&) {
-                   if (!c.inVehicle) { Notify("Enter the vehicle you want to register as Jason."); return; }
-                   if (Valid(registrationVehicle_)) return;
-                   registrationVehicle_ = c.veh;
-                   registrationStart_ = c.nowMs;
-                   registrationSerial_ = 0;
-                   registrationSent_ = false;
-                   registrationFinalized_ = false;
-                   Notify("Checking Jason's personal vehicle...");
-                   StepRegistration();
-               });
-        registration.scriptCall = true;
-        registration.checked = "Uses the main story vehicle service and confirms Jason's registered serial.";
+        // The same steps for both characters. Lucia's service is looked for by the core (VI_GET_LUCIA_VEHICLE_SERVICE)
+        // where Jason's is; it has not been seen in game yet, so her row is experimental.
+        auto personal = [this](const char* id, const char* label, const PersonalOwner& who) -> Feature& {
+            auto& f = Action(C::Vehicle, id, label,
+                             {"GET_VEHICLE_PED_IS_USING", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX",
+                              "DECOR_GET_INT", "DOES_ENTITY_EXIST", who.itemSerial, who.service},
+                             [this, owner = &who](Ctx& c, Feature&) { StartRegistration(c, *owner); });
+            f.scriptCall = true;
+            return f;
+        };
+        personal("veh.jasonpersonal", "Replace Jason's personal vehicle", kJasonVehicle).checked =
+            "Uses the main story vehicle service and confirms Jason's registered serial.";
+        personal("veh.luciapersonal", "Replace Lucia's personal vehicle", kLuciaVehicle);
         Action(C::Vehicle, "veh.launch", "Launch upwards", {"SET_ENTITY_VELOCITY"}, [](Ctx& c, Feature&) {
             if (c.inVehicle) A::SET_ENTITY_VELOCITY(c.veh, V(0, 0, 25.0f));
         });
@@ -4266,6 +4298,7 @@ private:
     std::string notice_;
     std::uint32_t noticeTime_ = 0;
     Ref registrationVehicle_{};
+    const PersonalOwner* registrationOwner_ = &kJasonVehicle;
     std::uint32_t registrationStart_ = 0, registrationChecked_ = 0, registrationSerial_ = 0;
     std::uint32_t registrationGrant_ = 0, registrationPrevious_ = 0;
     bool registrationSent_ = false, registrationFinalized_ = false;

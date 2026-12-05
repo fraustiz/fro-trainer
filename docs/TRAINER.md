@@ -89,6 +89,10 @@ contradicts the layout.
   As Jason, enter any car and choose **Vehicle → Personal vehicle → Replace Jason's personal vehicle**.
   The trainer uses the car you are in, regardless of model. Wait for confirmation before saving.
   Replacing the car can remove the previous one from Jason's garage.
+  As Lucia, **Replace Lucia's personal vehicle** runs the same steps with her key (`player_lucia`).
+  It is experimental: the core looks for her vehicle manager in the story's services object, at +0x58 where
+  Jason's is, then in the other fields up to +0x200 (`VI_GET_LUCIA_VEHICLE_SERVICE`). The log line
+  `story vehicle service for player_lucia` says where it was found, or which managers are there.
 - **Spawn:** vehicle / ped / object from a model list or as a copy of the nearest one (or of the player),
   delete nearby peds / vehicles.
 - **Teleport** (moves the vehicle when driving): map waypoint (go to / remove), step forward / up / down, nine save

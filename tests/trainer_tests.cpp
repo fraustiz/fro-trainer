@@ -907,16 +907,19 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
     VehicleExperimentEnv(previous.c_str());
 }
 
-void TestJasonVehicleRegistration() {
-    Fixture fx(true, false);
-    constexpr std::uint64_t service = 0x6000, jason = 0x072B3FF4;
+// Both rows run the same steps; only the character's key and the core's two engine names differ. Lucia's row is
+// experimental (her service has not been seen in game), Jason's is not.
+void TestPersonalVehicleRegistration(const char* row, const char* name, std::uint64_t player, const char* serviceName,
+                                     const char* serialName, bool experimental) {
+    Fixture fx(true, experimental);
+    constexpr std::uint64_t service = 0x6000;
     std::uint32_t active = 0, tracked = 0x5678;
     bool staleCache = false;
     int lookups = 0, registrations = 0, finalizations = 0;
     fx.t.SetScriptCall([] { return true; }, [&](std::uint32_t program, std::uint32_t offset,
             const std::uint64_t* args, std::uint32_t argc, std::uint64_t* result, std::uint32_t retc) {
         if (offset == 0x4C5B7) {
-            CHECK(program == 0x0E8E47D1 && argc == 4 && args[0] == service && args[1] == jason);
+            CHECK(program == 0x0E8E47D1 && argc == 4 && args[0] == service && args[1] == player);
             CHECK(args[2] && args[3] == 0 && retc == 1 && result);
             *reinterpret_cast<std::uint64_t*>(args[2]) = 0x4000;
             *result = 1;
@@ -934,7 +937,7 @@ void TestJasonVehicleRegistration() {
         } else if (offset == 0x2756B9) {
             CHECK(program == 0x08D17348 && argc == 1 && retc == 1 && result);
             *result = args[0] + 0x400;
-            g_results[H("VI_GET_JASON_VEHICLE_ITEM_SERIAL")] = {args[0] == 0x8400 ? active : 0};
+            g_results[H(serialName)] = {args[0] == 0x8400 ? active : 0};
         } else if (offset == 0x612CD5) {
             CHECK(program == 0x08D17348 && argc == 2 && args[0] == 0x4000 && args[1] && result);
             *reinterpret_cast<std::uint64_t*>(args[1]) = 0x10000;
@@ -947,7 +950,7 @@ void TestJasonVehicleRegistration() {
             result[0] = 0x80000000;
             result[1] = args[1] == 0 ? 0xB000 : 0x8000;
         } else if (offset == 0x2373F9) {
-            CHECK(program == 0x0E8E47D1 && argc == 2 && args[0] == service && args[1] == jason);
+            CHECK(program == 0x0E8E47D1 && argc == 2 && args[0] == service && args[1] == player);
             CHECK(retc == 1 && result);
             *result = tracked;
         } else if (offset == 0x3A1A82) {
@@ -965,20 +968,20 @@ void TestJasonVehicleRegistration() {
         return SHVI_OK;
     });
     fx.t.Refresh();
-    auto activate = [&] { CHECK(fx.t.Activate("veh.jasonpersonal")); };
+    auto activate = [&] { CHECK(fx.t.Activate(row)); };
     activate();
     CHECK(fx.t.Status().find("Enter the vehicle") != std::string::npos);
     g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
     fx.Frame();
     activate();
-    CHECK(fx.t.Status().find("as Jason") != std::string::npos);
-    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {jason};
+    CHECK(fx.t.Status().find(std::string("as ") + name + ".") != std::string::npos);
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {player};
     g_results[H("DOES_ENTITY_EXIST")] = {1};
-    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {1};
+    g_results[H(serviceName)] = {1};
     activate();
     fx.Frame();
     CHECK(lookups == 0 && registrations == 0);
-    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {service};
+    g_results[H(serviceName)] = {service};
     fx.Frame();  // Two zero serials must never count as the same registered vehicle.
     CHECK(lookups == 1 && registrations == 1);
     CHECK(Last("DECOR_GET_INT")->args == (std::vector<std::uint64_t>{kVeh.lo, kVeh.hi, 0x45EEBD7D}));
@@ -993,8 +996,8 @@ void TestJasonVehicleRegistration() {
     CHECK(finalizations == 0 && fx.t.Status().find("now this vehicle") == std::string::npos);
     tracked = active;  // The stock callback completed after the garage grant.
     fx.Frame(250);
-    CHECK(fx.t.Status().find("now this vehicle") != std::string::npos);
-    CHECK(Last("VI_GET_JASON_VEHICLE_ITEM_SERIAL")->args[0] == 0x8800);
+    CHECK(fx.t.Status().find(std::string(name) + "'s personal vehicle is now this vehicle") != std::string::npos);
+    CHECK(Last(serialName)->args[0] == 0x8800);
     g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
     g_results[H("DOES_ENTITY_EXIST")] = {1};
     fx.Frame();
@@ -1011,7 +1014,7 @@ void TestJasonVehicleRegistration() {
     tracked = active;
     fx.Frame(250);
     CHECK(fx.t.Status().find("now this vehicle") != std::string::npos);
-    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {1};
+    g_results[H(serviceName)] = {1};
     activate();
     g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi + 1};
     fx.Frame();
@@ -1020,7 +1023,7 @@ void TestJasonVehicleRegistration() {
     fx.Frame(10000);
     CHECK(fx.t.Status().find("unavailable") != std::string::npos);
     g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
-    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {service};
+    g_results[H(serviceName)] = {service};
     active = 0x5678;
     fx.Frame();
     activate();
@@ -1031,6 +1034,46 @@ void TestJasonVehicleRegistration() {
     tracked = 0x89AB;  // A different story operation replaced the original official car.
     fx.Frame(1250);
     CHECK(registrations == 3 && finalizations == 1 && fx.t.Status().find("changed during") != std::string::npos);
+}
+
+void TestPersonalVehicleRegistrations() {
+    TestPersonalVehicleRegistration("veh.jasonpersonal", "Jason", 0x072B3FF4, "VI_GET_JASON_VEHICLE_SERVICE",
+                                    "VI_GET_JASON_VEHICLE_ITEM_SERIAL", false);
+    CHECK(Count("VI_GET_LUCIA_VEHICLE_SERVICE") == 0 && Count("VI_GET_LUCIA_VEHICLE_ITEM_SERIAL") == 0);
+    TestPersonalVehicleRegistration("veh.luciapersonal", "Lucia", 0xD058819F, "VI_GET_LUCIA_VEHICLE_SERVICE",
+                                    "VI_GET_LUCIA_VEHICLE_ITEM_SERIAL", true);
+    CHECK(Count("VI_GET_JASON_VEHICLE_SERVICE") == 0 && Count("VI_GET_JASON_VEHICLE_ITEM_SERIAL") == 0);
+    {
+        // Lucia's row is experimental: locked while experimental natives are off.
+        Fixture fx(true, false);
+        fx.t.SetScriptCall([] { return true; }, [](std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t,
+                                                   std::uint64_t*, std::uint32_t) { return SHVI_OK; });
+        fx.t.Refresh();
+        g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+        g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0xD058819F};
+        fx.Frame();
+        CHECK(!fx.t.Activate("veh.luciapersonal") && Count("VI_GET_LUCIA_VEHICLE_SERVICE") == 0);
+        CHECK(fx.t.Activate("veh.jasonpersonal") && fx.t.Status().find("as Jason.") != std::string::npos);
+    }
+    {
+        Fixture fx;
+        int scriptCalls = 0;
+        fx.t.SetScriptCall([] { return true; }, [&](std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t,
+                                                    std::uint64_t*, std::uint32_t) { ++scriptCalls; return SHVI_OK; });
+        fx.t.Refresh();
+        g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+        g_results[H("DOES_ENTITY_EXIST")] = {1};
+        fx.Frame();
+        // VI_GET_PLAYER_CHARACTER_HASH may give the short key: "lucia" is Lucia too, never Jason.
+        g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {0x2FE5AF54};
+        CHECK(fx.t.Activate("veh.jasonpersonal") && fx.t.Status().find("as Jason.") != std::string::npos);
+        CHECK(Count("VI_GET_JASON_VEHICLE_SERVICE") == 0);
+        // No service for her: the row says so and points at the log, and calls nothing in the story.
+        g_results[H("VI_GET_LUCIA_VEHICLE_SERVICE")] = {0};
+        CHECK(fx.t.Activate("veh.luciapersonal"));
+        CHECK(fx.t.Status().find("unavailable for Lucia (see shvi.log)") != std::string::npos && scriptCalls == 0);
+        CHECK(Count("VI_GET_LUCIA_VEHICLE_SERVICE") == 1);
+    }
 }
 
 void TestStatusLine() {
@@ -2304,7 +2347,7 @@ int main() {
     TestFirstPerson();
     TestVehicleCatalogPages();
     TestStatusLine();
-    TestJasonVehicleRegistration();
+    TestPersonalVehicleRegistrations();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();
     TestSpawnThroughScriptWrappers();

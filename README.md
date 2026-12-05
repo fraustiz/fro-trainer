@@ -69,9 +69,9 @@ favourites or removes it.
   - **Paint**: primary and secondary colour.
   - **Tracker**: lists the car's items in the log, and **Remove tracker** (press it twice) takes the tracker
     off, red one included. Save first: the car stays without a tracker.
-  - **Personal vehicle > Replace Jason's personal vehicle**: the car Jason is sitting in becomes Jason's
-    personal vehicle. It replaces the previous one, which may leave the garage. Wait for the confirmation
-    before saving.
+  - **Personal vehicle > Replace Jason's personal vehicle** and **Replace Lucia's personal vehicle**: the car
+    the character is sitting in becomes their personal vehicle. It replaces the previous one, which may leave
+    the garage. Wait for the confirmation before saving. Lucia's is experimental.
 - **Spawn**: story characters, models, clearing the area around you.
 - **Teleport**: waypoint (through the game's own teleport), saved positions, coordinates, no-clip.
 - **Time** and **Weather**: time of day, presets, game speed; weather, rain, wind.

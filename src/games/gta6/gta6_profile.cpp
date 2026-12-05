@@ -1183,17 +1183,98 @@ bool IsStoryObject(std::uintptr_t object, std::uint32_t program, std::uint32_t t
     return type == types + typeIndex * 136ull;
 }
 
-std::uint32_t JasonVehicleItemSerial(std::uintptr_t item) {
+// The two story characters, as the vehicle service and its garage items name them.
+constexpr std::uint32_t kPlayerJason = 0x072B3FF4u;  // joaat("player_jason")
+constexpr std::uint32_t kPlayerLucia = 0xD058819Fu;  // joaat("player_lucia")
+
+const char* StoryCharacterName(std::uint32_t key) {
+    return key == kPlayerJason ? "player_jason" : key == kPlayerLucia ? "player_lucia" : "another key";
+}
+
+std::uint32_t StoryVehicleItemSerial(std::uintptr_t item, std::uint32_t owner) {
     __try {
         // The vehicle inventory detail returned by the engine has type 0x7bee
-        // in 08D17348 (48391B87 local type 0x972). Payload follows its type pointer.
+        // in 08D17348 (48391B87 local type 0x972). Payload follows its type pointer:
+        // [2] the owner (joaat "player_jason" or "player_lucia"), [3] the serial, [7] flags.
         if (!IsStoryObject(item, 0x48391B87u, 0x972)) return 0;
         const auto* data = reinterpret_cast<const std::uint32_t*>(item + sizeof(std::uintptr_t));
-        return data[2] == 0x072B3FF4u && (data[7] & (1u << 11)) ? data[3] : 0;
+        return data[2] == owner && (data[7] & (1u << 11)) ? data[3] : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
-std::uint64_t JasonVehicleService() {
+std::uint32_t JasonVehicleItemSerial(std::uintptr_t item) { return StoryVehicleItemSerial(item, kPlayerJason); }
+std::uint32_t LuciaVehicleItemSerial(std::uintptr_t item) { return StoryVehicleItemSerial(item, kPlayerLucia); }
+
+// A value that can be a script object's address: a heap pointer, 8-byte aligned.
+bool PlausibleObject(std::uintptr_t p) { return p >= 0x10000 && p < 0x7FFFFFFF0000ull && !(p & 7); }
+
+std::uintptr_t ReadField(std::uintptr_t at) {
+    __try {
+        return *reinterpret_cast<const std::uintptr_t*>(at);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// The character a vehicle manager of the main story (0E8E47D1 local type 0x4D1) serves (+0x124), or 0 when
+// `manager` is not one.
+std::uint32_t VehicleManagerOwner(std::uintptr_t manager) {
+    if (!PlausibleObject(manager)) return 0;
+    __try {
+        if (!IsStoryObject(manager, 0x0E8E47D1u, 0x4D1)) return 0;
+        return *reinterpret_cast<const std::uint32_t*>(manager + 0x124);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// The story's services object (C3607FD5 local type 0x41A) keeps a vehicle manager at +0x58: Jason's, seen in game
+// (scripthook-vi #11). Lucia's has not been seen yet. The manager at +0x58 is taken when it serves `owner`; else
+// the first other manager among the services' fields, up to +0x200, that serves `owner`. Reads only. What it
+// finds goes to shvi.log once, and again when it changes.
+std::uintptr_t StoryVehicleManager(std::uintptr_t services, std::uint32_t owner) {
+    constexpr std::uint32_t kKnown = 0x58, kEnd = 0x200;
+    const auto known = ReadField(services + kKnown);
+    const std::uint32_t knownOwner = VehicleManagerOwner(known);
+    std::uintptr_t found = knownOwner == owner ? known : 0;
+    std::uint32_t foundAt = found ? kKnown : 0;
+    char others[192] = "";
+    std::size_t used = 0;
+    std::uint32_t count = 0, signature = 0;
+    for (std::uint32_t at = 8; at < kEnd; at += 8) {
+        if (at == kKnown) continue;
+        const auto manager = ReadField(services + at);
+        const std::uint32_t who = VehicleManagerOwner(manager);
+        if (!who) continue;
+        if (!found && who == owner) {
+            found = manager;
+            foundAt = at;
+        }
+        ++count;
+        signature = signature * 31u + at * 7u + who;
+        if (used + 24 < sizeof(others)) {
+            const int n = std::snprintf(others + used, sizeof(others) - used, " +0x%X for 0x%08X", at, who);
+            if (n > 0) used += static_cast<std::size_t>(n);
+        }
+    }
+    static std::uint32_t lastOwner = 0, lastKnown = 0, lastAt = 0, lastCount = 0, lastSignature = 0;
+    static bool logged = false;
+    if (!logged || owner != lastOwner || knownOwner != lastKnown || foundAt != lastAt || count != lastCount ||
+        signature != lastSignature) {
+        logged = true;
+        lastOwner = owner;
+        lastKnown = knownOwner;
+        lastAt = foundAt;
+        lastCount = count;
+        lastSignature = signature;
+        char where[48], first[64];
+        if (found) std::snprintf(where, sizeof(where), "found at services+0x%X", foundAt);
+        else std::snprintf(where, sizeof(where), "not found");
+        if (knownOwner) std::snprintf(first, sizeof(first), "serves %s (0x%08X)", StoryCharacterName(knownOwner), knownOwner);
+        else std::snprintf(first, sizeof(first), "is not a vehicle manager");
+        SHVI_LOG("gta6: story vehicle service for %s: %s; services+0x58 %s; %u other manager(s) in services%s%s",
+                 StoryCharacterName(owner), where, first, count, count ? ":" : "", others);
+    }
+    return found;
+}
+
+std::uint64_t StoryVehicleService(std::uint32_t owner) {
     if (!IsMainStoryTick()) {
         g_wantStoryTick.store(true, std::memory_order_relaxed);
         return 1;  // Wait for the owning thread. Nothing retained across callbacks.
@@ -1203,11 +1284,12 @@ std::uint64_t JasonVehicleService() {
                                                        0x08D17348u, 0x4868);
         const auto services = cell ? *reinterpret_cast<const std::uintptr_t*>(cell) : 0;
         if (!IsStoryObject(services, 0xC3607FD5u, 0x41A)) return 0;
-        const auto manager = *reinterpret_cast<const std::uintptr_t*>(services + 0x58);
-        if (!IsStoryObject(manager, 0x0E8E47D1u, 0x4D1)) return 0;
-        return *reinterpret_cast<const std::uint32_t*>(manager + 0x124) == 0x072B3FF4u ? manager : 0;
+        return StoryVehicleManager(services, owner);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+
+std::uint64_t JasonVehicleService() { return StoryVehicleService(kPlayerJason); }
+std::uint64_t LuciaVehicleService() { return StoryVehicleService(kPlayerLucia); }
 
 // Runs after each outermost script_call. The gate pins the first thread and spaces ticks
 // (scripts call many times a frame), so plugins tick about once a frame on the script thread.
@@ -1657,6 +1739,8 @@ private:
         if (build_ == 1794606036u && g_call.original) {
             engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JASON_VEHICLE_SERVICE"), &JasonVehicleService);
             engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
+            engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_LUCIA_VEHICLE_SERVICE"), &LuciaVehicleService);
+            engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_LUCIA_VEHICLE_ITEM_SERIAL"), &LuciaVehicleItemSerial);
         }
         // Each part is bound only when the game code it calls has this build's bytes (vi_vehicle_items.h).
         if (build_ == 1794606036u && g_call.original && entityResolve_) {
