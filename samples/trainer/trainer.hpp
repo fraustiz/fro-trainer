@@ -1051,7 +1051,7 @@ public:
             {C::World, "Nearby", {"world.radius", "world.cleararea", "world.killpeds", "world.pedcash", "world.givepedcash", "world.freezepeds", "world.deletepeds",
                                   "world.deletevehicles", "world.explodevehicles", "world.repairvehicles", "world.launchvehicles",
                                   "world.stopfires"}},
-            {C::World, "Map", {"world.fowid", "world.revealmap"}},
+            {C::World, "Map", {"world.revealmap"}},
             {C::World, "Physics", {"world.explosiontype", "world.explosion", "world.gravity", "world.pause"}},
             {C::Misc, "First person", {"misc.firstperson"}},
             {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.clearfx", "misc.tcstrength", "misc.radionext"}},
@@ -2240,13 +2240,18 @@ private:
         }
     }
     // Map reveal: SET_MINIMAP_FOW_REVEAL_COORDINATE over a grid wider than the map, kRevealPerTick points a tick.
+    // The Hash is the fog's id: the engine looks it up in its table of fogs and does nothing when it is not there
+    // (rva 0x2A76BA0, build 1794606036). The story registers one, 0x36548962 (read from that table in game);
+    // 0, the characters' keys and their short names are not in it. For a known fog, each point is a world query
+    // that finds the map area under it, and that area is revealed, so fewer points a tick than a plain loop.
+    static constexpr std::uint32_t kStoryFog = 0x36548962u;
     static constexpr float kRevealMinX = -10000, kRevealMaxX = 10000, kRevealMinY = -16000, kRevealMaxY = 10000,
                            kRevealStep = 200;
-    static constexpr int kRevealPerTick = 400;
+    static constexpr int kRevealPerTick = 100;
     struct RevealState {
         bool active = false;
         int next = 0;
-        std::uint32_t fog = 0;
+        std::uint32_t fog = kStoryFog;
     } reveal_;
     static int RevealCols() { return static_cast<int>((kRevealMaxX - kRevealMinX) / kRevealStep) + 1; }
     static int RevealRows() { return static_cast<int>((kRevealMaxY - kRevealMinY) / kRevealStep) + 1; }
@@ -3112,23 +3117,18 @@ private:
                {"_0xE511D254B392363D", "_0x3F29BC097139E9E0", "_0x90E741FD01D39097"},
                [this](Ctx&, Feature&) { ApplyRelationship(Find("player.relpoints")->i); })
             .risk = "Changes the save: Jason and Lucia's relationship points and grade";
-        // The fog id (the native's Hash) is not known: one candidate per press, the log says which was used.
-        ChoiceList(C::World, "world.fowid", "Map reveal: fog id to try", {}, {"0", "current character", "jason", "lucia"},
-                   [](Ctx&, Feature&) {});
         { Feature& rf = Action(C::World, "world.revealmap", "Reveal the whole map (fog)",
-                               {"SET_MINIMAP_FOW_REVEAL_COORDINATE", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"},
+                               {"SET_MINIMAP_FOW_REVEAL_COORDINATE"},
                                [this](Ctx&, Feature&) {
-                                   int o = Find("world.fowid")->i;
-                                   reveal_.fog = o == 0 ? 0u
-                                                 : o == 1 ? static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()))
-                                                 : o == 2 ? HashName32("jason") : HashName32("lucia");
+                                   if (reveal_.active) return;
+                                   reveal_.fog = kStoryFog;
                                    reveal_.next = 0;
                                    reveal_.active = true;
                                    char b[80];
                                    std::snprintf(b, sizeof(b), "trainer: map reveal started, fog id 0x%08X", reveal_.fog);
                                    Log(b);
                                });
-          rf.guess = true; }  // the Hash argument is a guess
+          rf.guess = true; }  // the story's fog id, read in game; the reveal itself has not been seen yet
         Action(C::Player, "player.clearwanted", "Clear wanted level", {"CLEAR_PLAYER_WANTED_LEVEL"},
                [](Ctx& c, Feature&) { A::CLEAR_PLAYER_WANTED_LEVEL(c.ped); });
         Toggle(C::Player, "player.neverwanted", "Never wanted", {"CLEAR_PLAYER_WANTED_LEVEL", "SET_MAX_WANTED_LEVEL", "GET_PLAYER_WANTED_LEVEL"},

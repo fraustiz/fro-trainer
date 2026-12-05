@@ -1076,6 +1076,36 @@ void TestPersonalVehicleRegistrations() {
     }
 }
 
+// The reveal passes the story's fog id: the engine looks the id up in its table of fogs and ignores any other
+// (0, the characters' keys and short names did nothing in game). One press, a grid of points over a few ticks.
+void TestMapReveal() {
+    Fixture fx;
+    const char* reveal = "SET_MINIMAP_FOW_REVEAL_COORDINATE";
+    CHECK(fx.t.Activate("world.revealmap"));
+    CHECK(Logged("trainer: map reveal started, fog id 0x36548962"));
+    fx.Frame();
+    CHECK(Count(reveal) == 100);
+    const Call* first = nullptr;
+    for (const auto& c : g_calls)
+        if (c.hash == H(reveal)) { first = &c; break; }
+    CHECK(first && first->args.size() == 3);
+    if (first && first->args.size() == 3)
+        CHECK(first->args[0] == PackXY(-10000, -16000) && first->args[1] == F(0) && first->args[2] == 0x36548962);
+    // A second press while it runs does not start it again.
+    CHECK(fx.t.Activate("world.revealmap"));
+    int started = 0;
+    for (const auto& l : g_log) started += l.rfind("trainer: map reveal started", 0) == 0 ? 1 : 0;
+    CHECK(started == 1);
+    for (int i = 0; i < 200; ++i) fx.Frame();
+    CHECK(Count(reveal) == 101 * 131);
+    bool storyFog = true;
+    for (const auto& c : g_calls)
+        if (c.hash == H(reveal)) storyFog = storyFog && c.args.size() == 3 && c.args[2] == 0x36548962;
+    CHECK(storyFog);
+    CHECK(Logged("trainer: map reveal done, 13231 points, fog id 0x36548962"));
+    CHECK(Last(reveal)->args[0] == PackXY(10000, 10000));
+}
+
 void TestStatusLine() {
     Fixture fx;
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.5f, 2.5f), F(3.5f)};
@@ -2348,6 +2378,7 @@ int main() {
     TestVehicleCatalogPages();
     TestStatusLine();
     TestPersonalVehicleRegistrations();
+    TestMapReveal();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();
     TestSpawnThroughScriptWrappers();

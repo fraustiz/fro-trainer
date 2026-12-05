@@ -104,6 +104,10 @@ contradicts the layout.
 - **World:** traffic and pedestrian density (ambient peds too), everyone flees, gravity level, clear area, kill / stop nearby pedestrians, cash on nearby pedestrians,
   explode / repair / launch nearby vehicles, explosion ahead, put out fires, no random police / trains /
   boats, pause.
+  **World → Map → Reveal the whole map (fog)** calls `SET_MINIMAP_FOW_REVEAL_COORDINATE` over a 200 m grid with
+  the story's fog id, `0x36548962`. The engine keeps a table of fogs by id and ignores an id that is not in it
+  (rva 0x2A76BA0); the story registers that one, read from the table in game. For each point it finds the map
+  area under it and reveals that area. Experimental until the reveal is seen in game.
 - **Misc:** first-person view (the game's own view mode), camera shake (set / stop), clear screen effects, colour filter strength, next radio station,
   log position, log models, log entity counts, status line.
 
