@@ -244,22 +244,34 @@ void TryInstallKeyboardHook() {
 }
 
 // ------------------------------------------------------------------ tick
-// Logged from the tick (every 300 ticks) only when something but the frame count changed.
+// Logged from the tick (every 300 ticks) when something but the counts changed, and 10 s, 1 min and 5 min after
+// the first line, so the counts show whether the overlay keeps drawing.
 void LogOverlayStatusIfChanged() {
     static overlay::Status last{};
     static bool logged = false;
+    static ULONGLONG first = 0;
+    static int repeats = 0;
+    static constexpr ULONGLONG kAgainMs[] = {10'000, 60'000, 300'000};
     overlay::Status s = overlay::GetStatus();
-    if (logged && s.attached == last.attached && s.source == last.source && s.width == last.width &&
-        s.height == last.height && s.format == last.format && s.disabled == last.disabled)
-        return;
+    const ULONGLONG now = GetTickCount64();
+    const bool changed = !logged || s.attached != last.attached || s.source != last.source || s.width != last.width ||
+                         s.height != last.height || s.format != last.format || s.disabled != last.disabled;
+    const bool again = logged && repeats < 3 && now - first >= kAgainMs[repeats];
+    if (!changed && !again) return;
+    if (!logged) first = now;
+    if (again) ++repeats;
     logged = true;
     last = s;
     const char* src = s.source == overlay::QueueSource::Creation          ? "creation hook"
                       : s.source == overlay::QueueSource::ExecuteFallback ? "ExecuteCommandLists"
                                                                           : "none";
-    SHVI_LOG("overlay status: %s, queue via %s, %ux%u format %u, %llu frames drawn%s",
+    SHVI_LOG("overlay status: %s, queue via %s, %ux%u format %u, %llu frames drawn%s; presents seen %llu (inside "
+             "another DXGI call %llu, other swap chains %llu), not drawn on %llu%s%s",
              s.attached ? "attached" : "not attached", src, s.width, s.height, s.format,
-             static_cast<unsigned long long>(s.frames), s.disabled ? ", DISABLED" : "");
+             static_cast<unsigned long long>(s.frames), s.disabled ? ", DISABLED" : "",
+             static_cast<unsigned long long>(s.presents), static_cast<unsigned long long>(s.nested),
+             static_cast<unsigned long long>(s.others), static_cast<unsigned long long>(s.skipped),
+             s.lastSkip && *s.lastSkip ? ", last: " : "", s.lastSkip ? s.lastSkip : "");
 }
 
 // The guard latched: drop the menu and stop all overlay GPU work (the core is inert from here on).

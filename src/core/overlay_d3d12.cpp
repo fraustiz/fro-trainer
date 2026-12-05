@@ -13,6 +13,7 @@
 #include <imgui_impl_dx12.h>
 #include <windows.h>
 
+#include <atomic>
 #include <cfloat>
 #include <cstring>
 #include <mutex>
@@ -99,6 +100,14 @@ struct Chain {
     bool offscreenSrv = false;
     ID3D12RootSignature* compositeRoot = nullptr;  // built once
     ID3D12PipelineState* compositePso = nullptr;
+
+    // Pixel probe (test pattern on): a readback buffer of three pixels, read once the fence passes probeFence.
+    ID3D12Resource* probe = nullptr;
+    bool probePending = false;
+    UINT64 probeFence = 0;
+    UINT probeBuffer = 0;
+    std::uint64_t probeFrame = 0;
+    DXGI_FORMAT probeFormat = DXGI_FORMAT_UNKNOWN;
 };
 
 struct Global {
@@ -128,11 +137,17 @@ struct Global {
     std::uint64_t frames = 0;
     std::vector<std::pair<PresentFn, void*>> callbacks;
     bool testPattern = false;
+    std::uint64_t patternFrom = 0;  // frames drawn when the test pattern was turned on (the probe counts from it)
     bool enabled = true;          // SetEnabled: false = pass straight through
     bool faultNextFrame = false;  // testing::FaultNextFrame
     // Stale-frame cut-off: the generation the present thread last saw and when it changed.
     std::uint64_t seenGeneration = 0;
     ULONGLONG generationSeenAt = 0;
+
+    // Diagnostics (Status): counted outside the lock, by every presenting thread.
+    std::atomic<std::uint64_t> presents{0}, nested{0}, others{0}, skipped{0};
+    std::atomic<const char*> lastSkip{""};
+    int queueNotes = 0;  // presents whose queues were logged
 };
 Global* G = nullptr;
 thread_local int t_depth = 0;  // >0 inside a hooked DXGI call: nested hooked calls pass straight through
@@ -189,6 +204,76 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES from,
     b.Transition.StateBefore = from;
     b.Transition.StateAfter = to;
     return b;
+}
+
+// ------------------------------------------------------------------ pixel probe (test pattern on)
+// Three readback slots (placement alignment 512): (16,16) before the overlay's draw, (16,16) and (100,16) after.
+constexpr UINT kProbeSlot = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+constexpr UINT kProbeX[3] = {16, 16, 100};
+constexpr UINT kProbeY = 16;
+
+// Frames since the test pattern was turned on: the first three, then about 1 s, 10 s and 100 s in at 60 fps.
+bool ProbeDue(std::uint64_t frame) {
+    return frame < 3 || frame == 59 || frame == 599 || frame == 5999;
+}
+
+UINT BytesPerPixel(DXGI_FORMAT f) { return f == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4; }
+
+bool MakeProbe(Chain& c) {
+    if (c.probe) return true;
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = 3 * kProbeSlot;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    return SUCCEEDED(c.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                       nullptr, IID_PPV_ARGS(&c.probe)));
+}
+
+// Copies pixel (x, kProbeY) of bb, in COPY_SOURCE, to slot s.
+void ProbeCopy(Chain& c, ID3D12Resource* bb, DXGI_FORMAT f, UINT s, UINT x) {
+    D3D12_TEXTURE_COPY_LOCATION dst{c.probe, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    dst.PlacedFootprint.Offset = UINT64(s) * kProbeSlot;
+    dst.PlacedFootprint.Footprint = {f, 1, 1, 1, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT};
+    D3D12_TEXTURE_COPY_LOCATION src{bb, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    src.SubresourceIndex = 0;
+    const D3D12_BOX box{x, kProbeY, 0, x + 1, kProbeY + 1, 1};
+    c.list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+}
+
+std::string PixelText(const std::uint8_t* p, DXGI_FORMAT f) {
+    char buf[64];
+    if (f == DXGI_FORMAT_R8G8B8A8_UNORM)
+        std::snprintf(buf, sizeof(buf), "rgba %u %u %u %u", p[0], p[1], p[2], p[3]);
+    else if (f == DXGI_FORMAT_B8G8R8A8_UNORM)
+        std::snprintf(buf, sizeof(buf), "rgba %u %u %u %u", p[2], p[1], p[0], p[3]);
+    else if (BytesPerPixel(f) == 8)
+        std::snprintf(buf, sizeof(buf), "bytes %02X%02X %02X%02X %02X%02X %02X%02X", p[1], p[0], p[3], p[2], p[5], p[4],
+                      p[7], p[6]);
+    else
+        std::snprintf(buf, sizeof(buf), "bytes %02X%02X%02X%02X", p[3], p[2], p[1], p[0]);
+    return buf;
+}
+
+// The pending probe, once the GPU has run it: logged, and the next one may start.
+void ReadProbe(Chain& c) {
+    if (!c.probePending || !c.fence || c.fence->GetCompletedValue() < c.probeFence) return;
+    c.probePending = false;
+    void* mem = nullptr;
+    D3D12_RANGE range{0, 3 * kProbeSlot};
+    if (FAILED(c.probe->Map(0, &range, &mem))) return;
+    const auto* bytes = static_cast<const std::uint8_t*>(mem);
+    SHVI_LOG("overlay probe: frame %llu, back buffer %u, format %u: pixel (16,16) before the overlay %s, after %s "
+             "(magenta expected, drawn through ImGui); pixel (100,16) after %s (cyan expected, a plain clear)",
+             static_cast<unsigned long long>(c.probeFrame), c.probeBuffer, static_cast<unsigned>(c.probeFormat),
+             PixelText(bytes, c.probeFormat).c_str(), PixelText(bytes + kProbeSlot, c.probeFormat).c_str(),
+             PixelText(bytes + 2 * kProbeSlot, c.probeFormat).c_str());
+    D3D12_RANGE none{0, 0};
+    c.probe->Unmap(0, &none);
 }
 
 void WaitFence(Chain& c, UINT64 value) {
@@ -539,11 +624,17 @@ void RunCallbacks(const PresentContext& ctx) {
     }
 }
 
+// A present of our swap chain the overlay did not draw on, and why (the status line counts them).
+void Skip(const char* why) {
+    G->skipped.fetch_add(1, std::memory_order_relaxed);
+    G->lastSkip.store(why, std::memory_order_relaxed);
+}
+
 void DrawFrame(void* p) {
     auto* a = static_cast<FrameArgs*>(p);
     Chain& c = G->chain;
     IDXGISwapChain3*& sc3 = a->sc3;  // held in FrameArgs: released by OnPresent even after a fault
-    if (FAILED(a->sc->QueryInterface(IID_PPV_ARGS(&sc3)))) return;
+    if (FAILED(a->sc->QueryInterface(IID_PPV_ARGS(&sc3)))) return Skip("no IDXGISwapChain3");
     DXGI_SWAP_CHAIN_DESC1 d{};
     sc3->GetDesc1(&d);
     if (c.built && (d.Width != c.width || d.Height != c.height || d.Format != c.format ||
@@ -563,24 +654,25 @@ void DrawFrame(void* p) {
     }
     if (path == FormatPath::Skip) {
         c.width = d.Width, c.height = d.Height, c.format = d.Format;
-        return;
+        return Skip("format not supported");
     }
     if (!c.built && !Build(c, d)) {
         SHVI_LOG("overlay: building D3D12 state failed; overlay off");
         G->disabled = true;
         ReleaseBuffers(c);
-        return;
+        return Skip("building D3D12 state failed");
     }
+    ReadProbe(c);
 
     UINT i = sc3->GetCurrentBackBufferIndex();
     if (i >= c.buffers.size()) {
-        return;
+        return Skip("back buffer index out of range");
     }
     BufferState& b = c.buffers[i];
     WaitFence(c, b.fenceValue);  // normally already complete
     ID3D12Resource*& bb = a->bb;
     if (FAILED(sc3->GetBuffer(i, IID_PPV_ARGS(&bb)))) {
-        return;
+        return Skip("GetBuffer failed");
     }
     if (G->faultNextFrame) {  // testing::FaultNextFrame: fault with the back buffer held
         G->faultNextFrame = false;
@@ -597,6 +689,16 @@ void DrawFrame(void* p) {
         Transition(c.offscreen, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
     };
     c.list->ResourceBarrier(composite ? 2 : 1, barriers);
+    // Pixel probe: a few frames while the test pattern is on (the back buffer as the host left it, then as drawn).
+    const bool probe = G->testPattern && !c.probePending && ProbeDue(G->frames - G->patternFrom) && d.Width >= 160 &&
+                       d.Height >= 48 && MakeProbe(c);
+    if (probe) {
+        auto toCopy = Transition(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        c.list->ResourceBarrier(1, &toCopy);
+        ProbeCopy(c, bb, d.Format, 0, kProbeX[0]);
+        auto back = Transition(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        c.list->ResourceBarrier(1, &back);
+    }
     D3D12_CPU_DESCRIPTOR_HANDLE imguiRtv = rtv;
     if (composite) {
         imguiRtv = c.offscreenRtvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -658,6 +760,13 @@ void DrawFrame(void* p) {
         c.list->DrawInstanced(3, 1, 0, 0);
     }
 
+    if (G->testPattern) {
+        // The second patch: cleared straight into the back buffer, no ImGui, no texture, no pipeline.
+        const float cyan[4] = {0, 1, 1, 1};
+        const D3D12_RECT r{80, 8, std::min<LONG>(144, LONG(d.Width)), std::min<LONG>(40, LONG(d.Height))};
+        if (r.right > r.left && r.bottom > r.top) c.list->ClearRenderTargetView(rtv, cyan, 1, &r);
+    }
+
     // Back buffer bound as RTV 0 for the callbacks (ImGui left its own state behind).
     c.list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     c.list->RSSetViewports(1, &vp);
@@ -665,7 +774,14 @@ void DrawFrame(void* p) {
     PresentContext ctx{d.Width, d.Height, static_cast<std::uint32_t>(d.Format), i, sc3, c.device, c.queue, c.list};
     RunCallbacks(ctx);
 
-    auto barrier = Transition(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    if (probe) {
+        auto toCopy = Transition(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        c.list->ResourceBarrier(1, &toCopy);
+        ProbeCopy(c, bb, d.Format, 1, kProbeX[1]);
+        ProbeCopy(c, bb, d.Format, 2, kProbeX[2]);
+    }
+    auto barrier = Transition(bb, probe ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_RENDER_TARGET,
+                              D3D12_RESOURCE_STATE_PRESENT);
     c.list->ResourceBarrier(1, &barrier);
     if (HRESULT hr = c.list->Close(); FAILED(hr)) {
         // A callback broke the list (closed it, recorded something invalid). Executing it could
@@ -679,6 +795,13 @@ void DrawFrame(void* p) {
     c.queue->ExecuteCommandLists(1, lists);
     c.queue->Signal(c.fence, ++c.fenceLast);
     b.fenceValue = c.fenceLast;
+    if (probe) {
+        c.probePending = true;
+        c.probeFence = c.fenceLast;
+        c.probeBuffer = i;
+        c.probeFrame = G->frames;
+        c.probeFormat = d.Format;
+    }
     ++G->frames;
 }
 
@@ -710,6 +833,8 @@ bool Attach(IDXGISwapChain* sc, ID3D12CommandQueue* queue, QueueSource source) {
         std::memset(c.srvUsed, 0, sizeof(c.srvUsed));
         SafeRelease(c.compositePso);
         SafeRelease(c.compositeRoot);
+        SafeRelease(c.probe);
+        c.probePending = false;
         SafeRelease(c.fence);
         c.fenceLast = 0;
         SafeRelease(c.queue);
@@ -732,6 +857,7 @@ bool SelectChain(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
             G->othersSinceOurs = 0;
             return true;
         }
+        G->others.fetch_add(1, std::memory_order_relaxed);
         if (!G->loggedOther) {
             G->loggedOther = true;
             SHVI_LOG("overlay: another swap chain %p presents; passed through", static_cast<void*>(sc));
@@ -782,7 +908,15 @@ bool SelectChain(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
 
 void OnPresent(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
     std::lock_guard<std::recursive_mutex> lock(G->mu);
-    if (!G->enabled || G->disabled || !SelectChain(sc, lastDirect)) return;
+    if (!G->enabled || G->disabled) return;
+    if (!SelectChain(sc, lastDirect)) return;
+    // The first presents: which thread presents, and whether the queue that last ran on it is the swap chain's
+    // (the overlay's list goes on the swap chain's queue, right before the present).
+    if (G->queueNotes < 3) {
+        ++G->queueNotes;
+        SHVI_LOG("overlay: present on thread %lu: swap chain queue %p, last DIRECT queue run on this thread %p",
+                 GetCurrentThreadId(), static_cast<void*>(G->chain.queue), static_cast<void*>(lastDirect));
+    }
     FrameArgs a;
     a.sc = sc;
     DWORD code = 0;
@@ -805,9 +939,20 @@ void OnResize(IDXGISwapChain* sc) {
 }
 
 // ------------------------------------------------------------------ hooks
+// Counts a present for the status line; true when the overlay should look at it.
+bool CountPresent(UINT flags) {
+    if (flags & DXGI_PRESENT_TEST) return false;
+    if (t_depth != 0) {
+        G->nested.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    G->presents.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     ID3D12CommandQueue* lastDirect = std::exchange(t_lastDirect, nullptr);
-    if (t_depth == 0 && !(flags & DXGI_PRESENT_TEST)) OnPresent(sc, lastDirect);
+    if (CountPresent(flags)) OnPresent(sc, lastDirect);
     ++t_depth;
     HRESULT hr = G->origPresent(sc, sync, flags);
     --t_depth;
@@ -817,7 +962,7 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
 HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* sc, UINT sync, UINT flags,
                                        const DXGI_PRESENT_PARAMETERS* params) {
     ID3D12CommandQueue* lastDirect = std::exchange(t_lastDirect, nullptr);
-    if (t_depth == 0 && !(flags & DXGI_PRESENT_TEST)) OnPresent(sc, lastDirect);
+    if (CountPresent(flags)) OnPresent(sc, lastDirect);
     ++t_depth;
     HRESULT hr = G->origPresent1(sc, sync, flags, params);
     --t_depth;
@@ -1073,6 +1218,11 @@ Status GetStatus() {
     s.height = G->chain.height;
     s.format = static_cast<std::uint32_t>(G->chain.format);
     s.disabled = G->disabled;
+    s.presents = G->presents.load(std::memory_order_relaxed);
+    s.nested = G->nested.load(std::memory_order_relaxed);
+    s.others = G->others.load(std::memory_order_relaxed);
+    s.skipped = G->skipped.load(std::memory_order_relaxed);
+    s.lastSkip = G->lastSkip.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -1114,6 +1264,7 @@ void FaultNextFrame() {
 void SetTestPattern(bool on) {
     if (!G) return;
     std::lock_guard<std::recursive_mutex> lock(G->mu);
+    if (on && !G->testPattern) G->patternFrom = G->frames;
     G->testPattern = on;
 }
 

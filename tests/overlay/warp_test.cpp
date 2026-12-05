@@ -7,6 +7,8 @@
 //   shvi_overlay_warp late    swap chain created first (ExecuteCommandLists fallback)
 //   shvi_overlay_warp fp16    R16G16B16A16_FLOAT swap chain (scRGB composite)
 //   shvi_overlay_warp fault   a second present callback faults; it is dropped, drawing goes on
+//   shvi_overlay_warp darner  Darner's present: 8 back buffers, tearing, the frame copied whole, presents from 2 threads
+#include "core/log.h"
 #include "core/overlay_d3d12.h"
 #include "core/overlay_drawlist.h"
 #include "shvi/shvi.h"
@@ -20,13 +22,17 @@
 #include <iterator>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <thread>
 
 namespace {
 
 namespace ov = shvi::overlay;
 
 int g_failed = 0;
+std::string g_logPath;  // mode darner: the core's log, read back for the probe lines
 #define CHECK(c)                                                                      \
     do {                                                                              \
         if (!(c)) { ++g_failed; std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } \
@@ -57,6 +63,11 @@ struct Gpu {
     HANDLE event = nullptr;
     HWND hwnd = nullptr;
     DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    // mode darner: Darner's swap chain (8 buffers, may tear) and its frame, copied whole into the back buffer
+    UINT bufferCount = 2;
+    bool wantTearing = false;
+    UINT chainFlags = 0, presentFlags = 0;
+    ID3D12Resource* frameCopy = nullptr;
     // readback, filled by the present callback
     ID3D12Resource* readback = nullptr;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -168,8 +179,9 @@ int MakeSwapChain(HWND hwnd, UINT w, UINT h, IDXGISwapChain3** out) {
     sd.Format = g.format;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.BufferCount = 2;
+    sd.BufferCount = g.bufferCount;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    sd.Flags = g.chainFlags;
     IDXGISwapChain1* sc1 = nullptr;
     REQUIRE_HR(g.factory->CreateSwapChainForHwnd(g.queue, hwnd, &sd, nullptr, nullptr, &sc1));
     HRESULT hr = sc1->QueryInterface(IID_PPV_ARGS(out));
@@ -182,6 +194,19 @@ void ClosingCallback(const ov::PresentContext& ctx, void*) { ctx.list->Close(); 
 
 int CreateGpu() {
     REQUIRE_HR(CreateDXGIFactory2(0, IID_PPV_ARGS(&g.factory)));
+    if (g.wantTearing) {
+        IDXGIFactory5* f5 = nullptr;
+        BOOL allowed = FALSE;
+        if (SUCCEEDED(g.factory->QueryInterface(IID_PPV_ARGS(&f5)))) {
+            f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowed, sizeof(allowed));
+            f5->Release();
+        }
+        if (allowed) {
+            g.chainFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+            g.presentFlags = DXGI_PRESENT_ALLOW_TEARING;
+        }
+        std::printf("  tearing %s\n", allowed ? "on" : "not supported here");
+    }
     IDXGIAdapter* warp = nullptr;
     REQUIRE_HR(g.factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
     HRESULT hr = D3D12CreateDevice(warp, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g.device));
@@ -193,7 +218,7 @@ int CreateGpu() {
     REQUIRE_HR(g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g.alloc)));
     REQUIRE_HR(g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g.alloc, nullptr, IID_PPV_ARGS(&g.list)));
     g.list->Close();
-    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2};
+    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8};
     REQUIRE_HR(g.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g.rtvHeap)));
     g.rtvSize = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     REQUIRE_HR(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.fence)));
@@ -228,7 +253,8 @@ void Tick() {
     g_list->Publish();
 }
 
-// The test's own frame: clear the back buffer to blue, then Present (the overlay draws on top).
+// The test's own frame: clear the back buffer to blue (mode darner: copy the green frame into it whole), then
+// Present (the overlay draws on top).
 int Frame() {
     Tick();
     UINT i = g.swapChain->GetCurrentBackBufferIndex();
@@ -236,20 +262,28 @@ int Frame() {
     REQUIRE_HR(g.swapChain->GetBuffer(i, IID_PPV_ARGS(&bb)));
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = g.rtvHeap->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += SIZE_T(i) * g.rtvSize;
-    g.device->CreateRenderTargetView(bb, nullptr, rtv);
     REQUIRE_HR(g.alloc->Reset());
     REQUIRE_HR(g.list->Reset(g.alloc, nullptr));
-    auto b = Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    g.list->ResourceBarrier(1, &b);
-    const float blue[4] = {0, 0, 1, 1};
-    g.list->ClearRenderTargetView(rtv, blue, 0, nullptr);
-    b = Transition(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-    g.list->ResourceBarrier(1, &b);
+    if (g.frameCopy) {
+        auto b = Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+        g.list->ResourceBarrier(1, &b);
+        g.list->CopyResource(bb, g.frameCopy);
+        b = Transition(bb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+        g.list->ResourceBarrier(1, &b);
+    } else {
+        g.device->CreateRenderTargetView(bb, nullptr, rtv);
+        auto b = Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        g.list->ResourceBarrier(1, &b);
+        const float blue[4] = {0, 0, 1, 1};
+        g.list->ClearRenderTargetView(rtv, blue, 0, nullptr);
+        b = Transition(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        g.list->ResourceBarrier(1, &b);
+    }
     REQUIRE_HR(g.list->Close());
     ID3D12CommandList* lists[] = {g.list};
     g.queue->ExecuteCommandLists(1, lists);
     bb->Release();
-    REQUIRE_HR(g.swapChain->Present(0, 0));
+    REQUIRE_HR(g.swapChain->Present(0, g.presentFlags));
     WaitIdle();
     return 0;
 }
@@ -271,7 +305,77 @@ void CheckGameKeepsGoing() {
 
 // The review-fix modes. Runs after the first 10 good frames; returns -1 when the mode is done
 // (success decided by CHECKs), 0 to continue with the common checks, >0 on a fatal error.
+// Mode darner: the frame the "host" copies into the back buffer, green, kept in COPY_SOURCE.
+int MakeFrameCopy() {
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = 640;
+    rd.Height = 360;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = g.format;
+    rd.SampleDesc.Count = 1;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    REQUIRE_HR(g.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                 nullptr, IID_PPV_ARGS(&g.frameCopy)));
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = g.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(7) * g.rtvSize;
+    g.device->CreateRenderTargetView(g.frameCopy, nullptr, rtv);
+    REQUIRE_HR(g.alloc->Reset());
+    REQUIRE_HR(g.list->Reset(g.alloc, nullptr));
+    const float green[4] = {0, 1, 0, 1};
+    g.list->ClearRenderTargetView(rtv, green, 0, nullptr);
+    auto b = Transition(g.frameCopy, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    g.list->ResourceBarrier(1, &b);
+    REQUIRE_HR(g.list->Close());
+    ID3D12CommandList* lists[] = {g.list};
+    g.queue->ExecuteCommandLists(1, lists);
+    WaitIdle();
+    return 0;
+}
+
 int ExtraMode(const std::string& mode) {
+    if (mode == "darner") {
+        ov::Status st = ov::GetStatus();
+        CHECK(st.attached && !st.disabled && st.frames >= 10);
+        Pixel centre = ReadPixel(320, 180), corner = ReadPixel(5, 5);
+        if (!IsColor(centre, 255, 0, 0, 255)) PrintPixel("centre", centre);
+        if (!IsColor(corner, 0, 255, 0, 255)) PrintPixel("corner", corner);
+        CHECK(IsColor(centre, 255, 0, 0, 255));
+        CHECK(IsColor(corner, 0, 255, 0, 255));
+        // Darner presents from a thread of its own at times (an even pace, DARNER_PRESENT_ASIDE)
+        int rc = 0;
+        std::thread other([&rc] { rc = Frames(5); });
+        other.join();
+        if (rc) return rc;
+        CHECK(ov::GetStatus().frames >= st.frames + 5);
+        CHECK(IsColor(ReadPixel(320, 180), 255, 0, 0, 255));
+        // The test pattern: magenta through ImGui, cyan cleared straight in; the probe logs the pixels
+        ov::SetTestPattern(true);
+        if (int frc = Frames(4)) return frc;
+        Pixel magenta = ReadPixel(16, 16), cyan = ReadPixel(100, 16);
+        if (!IsColor(magenta, 255, 0, 255, 255)) PrintPixel("ImGui patch", magenta);
+        if (!IsColor(cyan, 0, 255, 255, 255)) PrintPixel("cleared patch", cyan);
+        CHECK(IsColor(magenta, 255, 0, 255, 255));
+        CHECK(IsColor(cyan, 0, 255, 255, 255));
+        ov::SetTestPattern(false);
+        ov::Status s = ov::GetStatus();
+        CHECK(s.presents >= s.frames && s.frames >= 19 && s.skipped == 0 && s.nested == 0 && s.others == 0);
+        CHECK(s.lastSkip && !*s.lastSkip);
+        std::ifstream in(g_logPath);
+        std::stringstream text;
+        text << in.rdbuf();
+        const std::string log = text.str();
+        const std::string probe = "pixel (16,16) before the overlay rgba 0 255 0 255, after rgba 255 0 255 255";
+        const std::string cleared = "pixel (100,16) after rgba 0 255 255 255";
+        if (log.find(probe) == std::string::npos || log.find(cleared) == std::string::npos)
+            std::printf("  log:\n%s\n", log.c_str());
+        CHECK(log.find(probe) != std::string::npos);
+        CHECK(log.find(cleared) != std::string::npos);
+        CHECK(log.find("overlay: present on thread") != std::string::npos);
+        return -1;
+    }
     if (mode == "drawfault") {  // a fault inside the overlay's own step, not in a callback
         ov::testing::FaultNextFrame();
         if (int rc = Frames(1)) return rc;
@@ -331,6 +435,15 @@ int Run(const std::string& mode) {
     ov::DrawList list;
     const bool late = mode == "late";
     if (mode == "fp16") g.format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (mode == "darner") {
+        g.bufferCount = 8;
+        g.wantTearing = true;
+        char tmp[MAX_PATH] = {};
+        GetTempPathA(MAX_PATH, tmp);
+        g_logPath = std::string(tmp) + "shvi_overlay_warp_darner.log";
+        DeleteFileA(g_logPath.c_str());
+        shvi::log::Init(std::wstring(g_logPath.begin(), g_logPath.end()));
+    }
 
     ov::Slots slots = ov::VtableSlots();
     CHECK(slots.scPresent == 8);
@@ -344,6 +457,9 @@ int Run(const std::string& mode) {
         if (int rc = CreateGpu()) return rc;
     }
 
+    if (mode == "darner") {
+        if (int rc = MakeFrameCopy()) return rc;
+    }
     g_list = &list;
     if (mode == "fault") CHECK(ov::RegisterPresent(&FaultingCallback, nullptr) == SHVI_OK);
     CHECK(ov::RegisterPresent(&ReadbackCallback, nullptr) == SHVI_OK);
@@ -399,9 +515,9 @@ int Run(const std::string& mode) {
 int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "early";
     static const char* modes[] = {"early", "late", "fp16", "fault", "drawfault", "closefault", "disable", "stale",
-                                  "recreate"};
+                                  "recreate", "darner"};
     if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
-        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate\n");
+        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate|darner\n");
         return 2;
     }
     int rc = Run(mode);

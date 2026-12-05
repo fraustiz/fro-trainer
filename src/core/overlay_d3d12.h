@@ -45,6 +45,11 @@ struct Status {
     std::uint64_t frames;  // presents the overlay drew on
     std::uint32_t width, height, format;  // DXGI_FORMAT
     bool disabled;
+    // What the Present hooks saw (for the status line): presents of any swap chain, those made inside another
+    // hooked DXGI call on the same thread (passed through), those of other swap chains, and those of ours the
+    // overlay did not draw on, with the last reason ("" if none).
+    std::uint64_t presents, nested, others, skipped;
+    const char* lastSkip;
 };
 
 // Once per process; false + log on failure. Creates and releases its own
@@ -65,7 +70,11 @@ using PresentFn = void (*)(const PresentContext&, void* user);
 int RegisterPresent(PresentFn fn, void* user);
 int UnregisterPresent(PresentFn fn, void* user);
 
-// Draws a fixed rect top-left on every present, independent of the list.
+// Draws two fixed patches top-left on every present, independent of the list: magenta at (8,8)-(72,40) through
+// Dear ImGui, cyan at (80,8)-(144,40) cleared straight into the back buffer (no ImGui, no texture, no pipeline).
+// While it is on, a few frames are also read back (pixel (16,16) before and after the overlay's draw, (100,16)
+// after) and the bytes logged as "overlay probe": they tell a draw that never reaches the back buffer from one
+// that something else covers afterwards.
 void SetTestPattern(bool on);
 
 // Off = every hooked call passes straight through: no drawing, no GPU work, no callbacks.
